@@ -36,6 +36,10 @@ jobs:
     timeout-minutes: 45
     container:
       image: 192.168.2.252:3000/tatuhq/rust-ci:1.99.1
+    env:
+      # Shared compile cache, mounted by the runner into every job container.
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /sccache
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -89,8 +93,8 @@ jobs:
           set -eu
           sha="$(git rev-parse --short=7 HEAD)"
           docker build \
-            --pull \
             --build-arg "TATU_BUILD=${GITHUB_SHA}" \
+            -t "$IMAGE:sha-${sha}" \
             -t "$IMAGE:${sha}" \
             -t "$IMAGE:${{ steps.crate.outputs.version }}" \
             -t "$IMAGE:latest" \
@@ -104,6 +108,7 @@ jobs:
           set -eu
           echo "$TOKEN" | docker login "$REGISTRY" -u ci --password-stdin
           sha="$(git rev-parse --short=7 HEAD)"
+          docker push "$IMAGE:sha-${sha}"
           docker push "$IMAGE:${sha}"
           docker push "$IMAGE:${{ steps.crate.outputs.version }}"
           docker push "$IMAGE:latest"
@@ -146,7 +151,10 @@ jobs:
           echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
 
       - name: Build server binary
-        run: docker run --rm -v "$WORKSPACE_HOST:/repo" -w /repo rust:1.99.1-slim-trixie cargo build --locked --release
+        run: docker run --rm -v "$WORKSPACE_HOST:/repo" -w /repo \
+            -v forgejo-sccache:/sccache -v forgejo-cargo-registry:/usr/local/cargo/registry \
+            -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
+            192.168.2.252:3000/tatuhq/rust-ci:1.99.1 cargo build --locked --release
 
       # The browser gate FAILS rather than skips when Firefox or python3 is
       # missing, so it can never silently no-op. Both come from tatuhq/ci-base.
@@ -241,6 +249,9 @@ jobs:
     timeout-minutes: 45
     container:
       image: 192.168.2.252:3000/tatuhq/rust-ci:1.99.1
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /sccache
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

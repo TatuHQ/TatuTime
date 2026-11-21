@@ -1,8 +1,9 @@
 name: Container scan
 
-# Builds the repository's image and scans it with Trivy (CRITICAL/HIGH, fixed
-# findings only). Repositories without a Dockerfile fall back to a filesystem
-# scan with the same gate, so every repo in the organisation is covered.
+# Scans the image CI publishes (or builds one when there is nothing to pull),
+# with Trivy: CRITICAL/HIGH, fixed findings only, exit code 1. Repositories
+# without a Dockerfile fall back to a filesystem scan, so every repo in the
+# organisation is covered.
 #
 # The org policy (see .forgejo/workflows/policy.yml) fails any repo where this
 # file is missing, which is how "scanning is required" is enforced.
@@ -16,6 +17,10 @@ on:
     - cron: '0 4 * * 1'
   workflow_dispatch:
 
+env:
+  REGISTRY: 192.168.2.252:3000
+  TRIVY: aquasec/trivy:0.67.2
+
 jobs:
   container-scan:
     runs-on: [self-hosted, Linux, X64]
@@ -23,30 +28,58 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Scan the image (or the tree when there is no Dockerfile)
+      # The image published by the repo's own CI is reused when there is one:
+      # rebuilding it here duplicated the most expensive step of the pipeline.
+      # Pull requests have no published image (CI only pushes from main), so
+      # those still build locally.
+      - name: Scan the image CI already built, or build it
         run: |
           set -eu
-          if [ -f Dockerfile ]; then
-            docker build --pull -t "forgejo-scan:${GITHUB_SHA}" .
+          repo="$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
+          ref="$REGISTRY/tatuhq/$repo"
+          sha="$(git rev-parse --short=7 HEAD)"
+
+          scan_image() {
             docker run --rm \
               -v /var/run/docker.sock:/var/run/docker.sock \
               -v forgejo-trivy-cache:/root/.cache/trivy \
-              aquasec/trivy:0.67.2 image --image-src docker \
+              "$TRIVY" image --image-src docker \
               --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-              --format table "forgejo-scan:${GITHUB_SHA}"
-          else
-            # The checkout lives in a Docker volume: a sibling container needs
-            # the volume's host path, not $PWD.
+              --format table "$1"
+          }
+
+          if [ ! -f Dockerfile ]; then
+            # No image to build: scan the tree (lockfiles, manifests).
             ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
             test -n "$ws"
             docker run --rm \
               -v "$ws:/src:ro" \
               -v forgejo-trivy-cache:/root/.cache/trivy \
-              aquasec/trivy:0.67.2 fs --scanners vuln \
+              "$TRIVY" fs --scanners vuln \
               --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
               --format table /src
+            exit 0
           fi
 
-      - name: Remove the built image
+          ref_sha="$ref:sha-$sha"
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            # CI publishes on push; give it a few minutes to finish, then scan
+            # that exact artifact instead of building the same image twice.
+            for _ in $(seq 1 40); do
+              if docker pull -q "$ref_sha" >/dev/null 2>&1; then
+                echo "scanning published image $ref_sha"
+                scan_image "$ref_sha"
+                exit 0
+              fi
+              sleep 15
+            done
+            echo "no published image for $sha; building locally"
+          fi
+
+          docker build -t "forgejo-scan:${GITHUB_SHA}" .
+          scan_image "forgejo-scan:${GITHUB_SHA}"
+
+      - name: Remove the locally built image
         if: always()
-        run: docker image rm -f "forgejo-scan:${GITHUB_SHA}" 2>/dev/null || true
+        run: |
+          docker image rm -f "forgejo-scan:${GITHUB_SHA}" 2>/dev/null || true
