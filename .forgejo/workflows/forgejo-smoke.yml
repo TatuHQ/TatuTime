@@ -33,6 +33,6 @@ jobs:
           set -eu
           mkdir -p /tmp/smoke
           printf 'FROM alpine:3.20\nRUN echo smoke-ok > /smoke\n' > /tmp/smoke/Dockerfile
-          docker build -t "$REGISTRY/tatuhq/TatuTime:smoke-${GITHUB_SHA::8}" /tmp/smoke
+          docker build -t "$REGISTRY/tatuhq/tatutime:smoke-${GITHUB_SHA::8}" /tmp/smoke
           echo "$TOKEN" | docker login "$REGISTRY" -u ci --password-stdin
-          docker push "$REGISTRY/tatuhq/TatuTime:smoke-${GITHUB_SHA::8}"
+          docker push "$REGISTRY/tatuhq/tatutime:smoke-${GITHUB_SHA::8}"
