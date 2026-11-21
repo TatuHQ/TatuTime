@@ -1,0 +1,275 @@
+# Forgejo port of .github/workflows/ci.yml.
+#
+# Differences from the GitHub version, all deliberate:
+#   * images are published to the Forgejo registry (192.168.2.252:3000), not
+#     GHCR, and with plain `docker build`/`docker push` instead of the
+#     build-push/metadata/login actions — the runner hands the job container
+#     the host Docker socket, so no buildx builder container is needed and
+#     there is one less moving part to pin.
+#   * registry credentials come from the org secret REGISTRY_TOKEN (a `ci`
+#     bot token with write:package), because Forgejo ignores `permissions:`
+#     and the workflow token cannot push packages.
+#   * steps that mount the checkout into a sibling container resolve the
+#     workspace volume's host path first: the runner keeps the workspace in a
+#     Docker volume, so `-v "$PWD:/repo"` would bind an empty host directory.
+#   * the browser gate runs in tatuhq/ci-base, a Debian image with Firefox,
+#     python3 and the Docker CLI (the host has no browsers to lend).
+name: CI
+
+on:
+  pull_request: {}
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: 192.168.2.252:3000
+  IMAGE: 192.168.2.252:3000/tatuhq/tatutime
+
+jobs:
+  lint-test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 45
+    container:
+      image: rust:1.99.1-slim-trixie
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Ensure pinned Rust toolchain (retry transient fetch failures)
+        run: |
+          retry() {
+            local attempt=1 max=5 delay=5
+            until "$@"; do
+              if [ "$attempt" -ge "$max" ]; then
+                echo "::error title=Transient toolchain fetch failed::$* failed after $max attempts" >&2
+                return 1
+              fi
+              echo "attempt $attempt/$max for '$*' failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+          retry rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --all-targets
+
+  build-image:
+    if: >-
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) &&
+      (github.event_name != 'push' || github.ref == 'refs/heads/main')
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      # The crate version IS the release version: publish it as an image tag.
+      - name: Read crate version
+        id: crate
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build image
+        run: |
+          set -eu
+          sha="$(git rev-parse --short=7 HEAD)"
+          docker build \
+            --pull \
+            --build-arg "TATU_BUILD=${GITHUB_SHA}" \
+            -t "$IMAGE:${sha}" \
+            -t "$IMAGE:${{ steps.crate.outputs.version }}" \
+            -t "$IMAGE:latest" \
+            .
+
+      - name: Push image (main pushes only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          set -eu
+          echo "$TOKEN" | docker login "$REGISTRY" -u ci --password-stdin
+          sha="$(git rev-parse --short=7 HEAD)"
+          docker push "$IMAGE:${sha}"
+          docker push "$IMAGE:${{ steps.crate.outputs.version }}"
+          docker push "$IMAGE:latest"
+
+  actionlint:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Resolve the workspace's host path
+        run: |
+          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
+          test -n "$ws"
+          echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
+
+      - name: Lint workflows
+        run: |
+          docker run --rm -v "$WORKSPACE_HOST:/repo:ro" --workdir /repo rhysd/actionlint:1.7.12 -color
+
+  gui-test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 45
+    container:
+      image: 192.168.2.252:3000/tatuhq/ci-base:latest
+    env:
+      MOZ_HEADLESS: '1'
+      MOZ_DISABLE_CONTENT_SANDBOX: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Resolve the workspace's host path
+        run: |
+          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
+          test -n "$ws"
+          echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
+
+      - name: Build server binary
+        run: docker run --rm -v "$WORKSPACE_HOST:/repo" -w /repo rust:1.99.1-slim-trixie cargo build --locked --release
+
+      # The browser gate FAILS rather than skips when Firefox or python3 is
+      # missing, so it can never silently no-op. Both come from tatuhq/ci-base.
+      - name: Preflight the real-browser gate
+        run: |
+          missing=""
+          command -v firefox >/dev/null 2>&1 || missing="firefox"
+          command -v python3 >/dev/null 2>&1 || missing="$missing python3"
+          if [ -n "$missing" ]; then
+            echo "::error title=Real-browser gate cannot run::missing:$missing - this job needs Firefox (Marionette) and python3 in its container image (tatuhq/ci-base)."
+            exit 1
+          fi
+          echo "TATU_FIREFOX=$(command -v firefox)" >> "$GITHUB_ENV"
+          python3 --version
+          firefox --version
+
+      - name: Run real-browser smoke gate
+        timeout-minutes: 10
+        run: |
+          python3 gui-test/browser-smoke.py
+          python3 gui-test/browser-smoke.py --dev-web-dir
+
+      - name: Serve on an ephemeral host port (fresh data dir)
+        run: |
+          NAME="tt-gui-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker rm -f "$NAME" 2>/dev/null || true
+          docker run -d --name "$NAME" \
+            -p 127.0.0.1::8080 \
+            -v "$WORKSPACE_HOST:/repo:ro" -v /data \
+            -e TATU_DATA_DIR=/data -e TATU_PORT=8080 \
+            rust:1.99.1-slim-trixie /repo/target/release/tatu-time
+          PORT=$(docker port "$NAME" 8080/tcp | head -n1 | sed 's/.*://')
+          test -n "$PORT"
+          echo "TT_PORT=$PORT" >> "$GITHUB_ENV"
+          echo "TT_CONTAINER=$NAME" >> "$GITHUB_ENV"
+
+      - name: Wait for health
+        run: |
+          for _ in $(seq 1 60); do
+            if curl -sf "http://localhost:$TT_PORT/healthz" >/dev/null; then exit 0; fi
+            sleep 1
+          done
+          echo "server did not become healthy"
+          docker logs "$TT_CONTAINER"
+          exit 1
+
+      - name: Run jsdom harness
+        run: |
+          docker run --rm --network host \
+            -v "$WORKSPACE_HOST/gui-test:/gui" -v "$WORKSPACE_HOST/web:/web:ro" \
+            -e TT_GUI_BASE="http://localhost:$TT_PORT" \
+            -w /gui node:24-slim \
+            bash -c "npm ci --no-audit --no-fund && node contrast.mjs && npm run test:jsdom --silent && node gui.mjs"
+
+      - name: Stop server
+        if: always()
+        run: |
+          if [ -n "$TT_CONTAINER" ]; then
+            docker rm -f "$TT_CONTAINER" 2>/dev/null || true
+          fi
+
+  secret-scan:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the workspace's host path
+        run: |
+          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
+          test -n "$ws"
+          echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
+
+      - name: Gitleaks
+        run: docker run --rm -v "$WORKSPACE_HOST:/repo:ro" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact
+
+  supply-chain:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 45
+    container:
+      image: rust:1.99.1-slim-trixie
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Install git (advisory-db clone) and cargo-deny
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git
+          retry() {
+            local attempt=1 max=5 delay=5
+            until "$@"; do
+              if [ "$attempt" -ge "$max" ]; then
+                echo "::error title=Transient toolchain fetch failed::$* failed after $max attempts" >&2
+                return 1
+              fi
+              echo "attempt $attempt/$max for '$*' failed; retrying in ${delay}s" >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
+          }
+          retry rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+          cargo install --locked cargo-deny --version 0.20.2
+
+      - name: cargo deny check
+        run: cargo deny check advisories licenses sources bans
+
+      - name: Generate SBOM (CycloneDX)
+        continue-on-error: true
+        run: |
+          cargo install --locked cargo-cyclonedx --version 0.5.9
+          cargo cyclonedx --format json
+          ls -l target/cyclonedx
+
+      - name: Upload SBOM
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sbom
+          path: target/cyclonedx/*.cdx.json

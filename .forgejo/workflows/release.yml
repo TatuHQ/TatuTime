@@ -1,0 +1,145 @@
+# Forgejo port of .github/workflows/release.yml.
+#
+# Same scheme: the crate version in Cargo.toml *is* the release version, and
+# every push to main gets a release. What changes is the mechanism — Forgejo's
+# API has no /git/refs or /git/tags endpoints and no generate_release_notes, so
+# the tag is created by the release call (target_commitish) and the notes are
+# built from `git log` between the previous release and this commit.
+#
+# An existing tag is never moved: if v<version> already points at another
+# commit, this commit is released as v<version>+<short-sha> (semver build
+# metadata), exactly as the GitHub workflow did.
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Preflight the tools this job needs
+        shell: bash
+        run: |
+          missing=""
+          for tool in curl jq awk git; do
+            command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Release job cannot run::missing:$missing - this job tags and releases through the Forgejo API with curl, jq and git."
+            exit 1
+          fi
+          curl --version | head -n 1
+          jq --version
+          git --version
+
+      - name: Release the pushed commit
+        shell: bash
+        env:
+          FJ_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          api="${GITHUB_API_URL:-http://192.168.2.252:3000/api/v1}/repos/${REPO}"
+          auth=(-H "Authorization: token ${FJ_TOKEN}")
+
+          # ---- the version is the release ------------------------------------
+          version="$(awk -F'"' "
+            /^\[package\]/ { in_package = 1; next }
+            /^\[/         { in_package = 0 }
+            in_package && /^[[:space:]]*version[[:space:]]*=/ { print \$2; exit }
+          " Cargo.toml)"
+
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error title=Unreadable crate version::Cargo.toml [package].version is '${version}', which is not x.y.z"
+            exit 1
+          fi
+
+          short_sha="${COMMIT_SHA:0:7}"
+          tag="v${version}"
+
+          # ---- where does v<version> point, if anywhere? ---------------------
+          tag_commit() {
+            git fetch --force --tags origin >/dev/null 2>&1 || true
+            tag_target="$(git rev-list -n1 "refs/tags/$1" 2>/dev/null || true)"
+          }
+
+          tag_commit "$tag"
+          if [ -n "$tag_target" ] && [ "$tag_target" != "$COMMIT_SHA" ]; then
+            tag="v${version}+${short_sha}"
+            mode="fallback"
+          else
+            mode="versioned"
+          fi
+          tag_commit "$tag"
+          if [ -n "$tag_target" ] && [ "$tag_target" != "$COMMIT_SHA" ]; then
+            echo "::error title=Refusing to move an existing tag::$tag already points at $tag_target, not at $COMMIT_SHA. Nothing was changed."
+            exit 1
+          fi
+
+          # ---- idempotence: already released? --------------------------------
+          status="$(curl -sS -o /tmp/rel.json -w '%{http_code}' "${auth[@]}" "$api/releases/tags/$tag")"
+          if [ "$status" = "200" ]; then
+            url="$(jq -r '.html_url' /tmp/rel.json)"
+            echo "Already released: ${tag} -> ${url}. No-op."
+            exit 0
+          elif [ "$status" != "404" ]; then
+            echo "::error title=Forgejo API error::GET releases/tags/$tag -> HTTP $status: $(cat /tmp/rel.json)"
+            exit 1
+          fi
+
+          # ---- notes: commits since the previous release ---------------------
+          prev_tag="$(curl -sS "${auth[@]}" "$api/releases?limit=1" | jq -r '.[0].tag_name // empty')"
+          if [ -n "$prev_tag" ] && git rev-parse -q --verify "refs/tags/$prev_tag" >/dev/null; then
+            changes="$(git log --no-merges --pretty='- %s (%h)' "refs/tags/${prev_tag}..${COMMIT_SHA}")"
+            range_note="Changes since ${prev_tag}:"
+          else
+            changes="$(git log --no-merges --max-count=50 --pretty='- %s (%h)' "$COMMIT_SHA")"
+            range_note="Changes (no previous release found, showing the latest 50 commits):"
+          fi
+          [ -n "$changes" ] || changes="- No merge commits since the previous release."
+
+          if [ "$mode" = "versioned" ]; then
+            case_note="**Release-coverage note.** The crate version at this commit is ${version} and no earlier commit has tagged it, so this commit is released as ${tag}."
+          else
+            case_note="**Release-coverage note.** No version bump landed with this commit: \`Cargo.toml\` still reads ${version} and \`v${version}\` is already tagged elsewhere. A tag is never moved, so this commit is released as ${tag}, whose \`+${short_sha}\` suffix is semver build metadata identifying the commit."
+          fi
+          scheme_note="**Release scheme.** The crate version in \`Cargo.toml\` is the release version. Every push to \`main\` is released by \`.forgejo/workflows/release.yml\`."
+
+          jq -n \
+            --arg tag "$tag" \
+            --arg name "$tag" \
+            --arg target "$COMMIT_SHA" \
+            --arg body "$(printf '%s\n\n%s\n\n%s\n%s\n' "$case_note" "$scheme_note" "$range_note" "$changes")" \
+            '{tag_name: $tag, target_commitish: $target, name: $name, body: $body, draft: false, prerelease: false}' \
+            > /tmp/payload.json
+
+          status="$(curl -sS -o /tmp/rel.json -w '%{http_code}' "${auth[@]}" \
+            -H 'Content-Type: application/json' -X POST --data-binary @/tmp/payload.json "$api/releases")"
+          if [ "$status" != "201" ]; then
+            echo "::error title=Could not create the release::HTTP $status: $(cat /tmp/rel.json)"
+            exit 1
+          fi
+
+          url="$(jq -r '.html_url' /tmp/rel.json)"
+          {
+            echo "### Released ${tag}"
+            echo ""
+            echo "- tag: ${tag}"
+            echo "- commit: ${COMMIT_SHA}"
+            echo "- release: ${url}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Released ${tag}::${url}"
