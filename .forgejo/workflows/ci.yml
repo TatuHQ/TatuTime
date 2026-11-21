@@ -36,6 +36,8 @@ jobs:
     timeout-minutes: 45
     container:
       image: 192.168.2.252:3000/tatuhq/rust-ci:1.99.1
+      volumes:
+        - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
       # Shared compile cache, mounted by the runner into every job container.
       RUSTC_WRAPPER: sccache
@@ -251,6 +253,8 @@ jobs:
     timeout-minutes: 45
     container:
       image: 192.168.2.252:3000/tatuhq/rust-ci:1.99.1
+      volumes:
+        - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
       RUSTC_WRAPPER: sccache
       SCCACHE_DIR: /sccache
