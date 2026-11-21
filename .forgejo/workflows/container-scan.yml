@@ -35,40 +35,57 @@ jobs:
       - name: Scan the image CI already built, or build it
         run: |
           set -eu
-          repo="$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
-          ref="$REGISTRY/tatuhq/$repo"
-          sha="$(git rev-parse --short=7 HEAD)"
+
+          # The checkout lives in a Docker volume: a sibling container needs the
+          # volume's host path, not $PWD.
+          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
+          test -n "$ws"
+
+          # A repository may carry .trivyignore for findings it cannot fix yet.
+          # It is mounted and passed explicitly so the exception stays auditable
+          # in git rather than living in a runner.
+          trivy_args=""
+          if [ -f .trivyignore ]; then
+            trivy_args="--ignorefile /ignore/.trivyignore"
+            echo "using .trivyignore from the repository"
+          fi
 
           scan_image() {
             docker run --rm \
               -v /var/run/docker.sock:/var/run/docker.sock \
               -v forgejo-trivy-cache:/root/.cache/trivy \
+              -v "$ws:/ignore:ro" \
               "$TRIVY" image --image-src docker \
               --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-              --format table "$1"
+              $trivy_args --format table "$1"
           }
 
-          if [ ! -f Dockerfile ]; then
-            # No image to build: scan the tree (lockfiles, manifests).
-            ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
-            test -n "$ws"
+          scan_tree() {
             docker run --rm \
               -v "$ws:/src:ro" \
+              -v "$ws:/ignore:ro" \
               -v forgejo-trivy-cache:/root/.cache/trivy \
               "$TRIVY" fs --scanners vuln \
               --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-              --format table /src
+              $trivy_args --format table /src
+          }
+
+          if [ ! -f Dockerfile ]; then
+            scan_tree
             exit 0
           fi
 
-          ref_sha="$ref:sha-$sha"
+          repo="$(printf '%s' "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
+          ref="$REGISTRY/tatuhq/$repo"
+          sha="$(git rev-parse --short=7 HEAD)"
+
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
             # CI publishes on push; give it a few minutes to finish, then scan
             # that exact artifact instead of building the same image twice.
             for _ in $(seq 1 40); do
-              if docker pull -q "$ref_sha" >/dev/null 2>&1; then
-                echo "scanning published image $ref_sha"
-                scan_image "$ref_sha"
+              if docker pull -q "$ref:sha-$sha" >/dev/null 2>&1; then
+                echo "scanning published image $ref:sha-$sha"
+                scan_image "$ref:sha-$sha"
                 exit 0
               fi
               sleep 15
