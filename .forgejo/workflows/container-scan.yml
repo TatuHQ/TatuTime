@@ -76,7 +76,13 @@ jobs:
             echo "no published image for $sha; building locally"
           fi
 
-          docker build -t "forgejo-scan:${GITHUB_SHA}" .
+          # Repo Dockerfiles gate their expensive layers on a build arg; feed
+          # the ones they declare so a local build matches what CI produces.
+          args=""
+          grep -q '^ARG CACHE_BUSTER' Dockerfile && args="$args --build-arg CACHE_BUSTER=${GITHUB_SHA}"
+          grep -q '^ARG CACHEBUST' Dockerfile && args="$args --build-arg CACHEBUST=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          grep -q '^ARG BUILD_NUMBER' Dockerfile && args="$args --build-arg BUILD_NUMBER=${GITHUB_RUN_NUMBER}"
+          docker build $args -t "forgejo-scan:${GITHUB_SHA}" .
           scan_image "forgejo-scan:${GITHUB_SHA}"
 
       - name: Remove the locally built image
