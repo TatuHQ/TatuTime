@@ -169,12 +169,20 @@ jobs:
           python3 gui-test/browser-smoke.py
           python3 gui-test/browser-smoke.py --dev-web-dir
 
+      # The job runs in a container here, so its localhost is not the Docker
+      # host's: the published port is reached through the job network's
+      # gateway. The jsdom step below still uses localhost because it runs its
+      # own container with --network host.
       - name: Serve on an ephemeral host port (fresh data dir)
         run: |
+          NET="$(docker inspect "$(cat /etc/hostname)" --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')"
+          GW="$(docker network inspect "$NET" --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')"
+          test -n "$GW"
+          echo "TT_HOST=$GW" >> "$GITHUB_ENV"
           NAME="tt-gui-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker rm -f "$NAME" 2>/dev/null || true
           docker run -d --name "$NAME" \
-            -p 127.0.0.1::8080 \
+            -p 8080 \
             -v "$WORKSPACE_HOST:/repo:ro" -v /data \
             -e TATU_DATA_DIR=/data -e TATU_PORT=8080 \
             rust:1.99.1-slim-trixie /repo/target/release/tatu-time
@@ -186,7 +194,7 @@ jobs:
       - name: Wait for health
         run: |
           for _ in $(seq 1 60); do
-            if curl -sf "http://localhost:$TT_PORT/healthz" >/dev/null; then exit 0; fi
+            if curl -sf "http://$TT_HOST:$TT_PORT/healthz" >/dev/null; then exit 0; fi
             sleep 1
           done
           echo "server did not become healthy"
