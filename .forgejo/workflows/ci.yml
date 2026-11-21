@@ -151,8 +151,10 @@ jobs:
           echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
 
       - name: Build server binary
-        run: docker run --rm -v "$WORKSPACE_HOST:/repo" -w /repo \
-            -v forgejo-sccache:/sccache -v forgejo-cargo-registry:/usr/local/cargo/registry \
+        run: |
+          docker run --rm -v "$WORKSPACE_HOST:/repo" -w /repo \
+            -v forgejo-sccache:/sccache \
+            -v forgejo-cargo-registry:/usr/local/cargo/registry \
             -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
             192.168.2.252:3000/tatuhq/rust-ci:1.99.1 cargo build --locked --release
 
