@@ -1,0 +1,41 @@
+name: Policy
+
+# Organisation policy gate: every repository must carry a dependency-update
+# config and a container-scan workflow. This job goes red when either is
+# missing, so a new repository cannot quietly skip them.
+#
+# Forgejo has no organisation-wide "required workflow" feature, so the check is
+# enforced twice: it fails on every push, and branch protection on `main`
+# requires this context before a pull request can merge.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  policy:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Required repository configuration
+        run: |
+          fail=0
+          if [ ! -f renovate.json ]; then
+            echo "::error file=renovate.json::dependency updates are required in every repository (renovate.json is missing)"
+            fail=1
+          fi
+          if [ ! -f .forgejo/workflows/container-scan.yml ]; then
+            echo "::error file=.forgejo/workflows/container-scan.yml::container scanning is required in every repository"
+            fail=1
+          fi
+          if [ -f Dockerfile ] && ! grep -qi trivy .forgejo/workflows/container-scan.yml; then
+            echo "::error::a Dockerfile exists but .forgejo/workflows/container-scan.yml does not run trivy"
+            fail=1
+          fi
+          if [ "$fail" -eq 0 ]; then
+            echo "policy satisfied: renovate.json present, container scan present"
+          fi
+          exit "$fail"

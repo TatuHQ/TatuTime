@@ -1,0 +1,56 @@
+name: Container scan
+
+# Builds the repository's image and scans it with Trivy (CRITICAL/HIGH, fixed
+# findings only). Repositories without a Dockerfile fall back to a filesystem
+# scan with the same gate, so every repo in the organisation is covered.
+#
+# The org policy (see .forgejo/workflows/policy.yml) fails any repo where this
+# file is missing, which is how "scanning is required" is enforced.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - Dockerfile
+      - '**/Dockerfile'
+      - Cargo.lock
+      - package-lock.json
+      - .forgejo/workflows/container-scan.yml
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+jobs:
+  container-scan:
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Scan the image (or the tree when there is no Dockerfile)
+        run: |
+          set -eu
+          if [ -f Dockerfile ]; then
+            docker build --pull -t "forgejo-scan:${GITHUB_SHA}" .
+            docker run --rm \
+              -v /var/run/docker.sock:/var/run/docker.sock \
+              -v forgejo-trivy-cache:/root/.cache/trivy \
+              aquasec/trivy:0.67.2 image --image-src docker \
+              --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+              --format table "forgejo-scan:${GITHUB_SHA}"
+          else
+            # The checkout lives in a Docker volume: a sibling container needs
+            # the volume's host path, not $PWD.
+            ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
+            test -n "$ws"
+            docker run --rm \
+              -v "$ws:/src:ro" \
+              -v forgejo-trivy-cache:/root/.cache/trivy \
+              aquasec/trivy:0.67.2 fs --scanners vuln \
+              --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+              --format table /src
+          fi
+
+      - name: Remove the built image
+        if: always()
+        run: docker image rm -f "forgejo-scan:${GITHUB_SHA}" 2>/dev/null || true
