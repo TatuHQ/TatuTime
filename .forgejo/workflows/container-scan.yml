@@ -9,13 +9,9 @@ name: Container scan
 on:
   push:
     branches: [main]
+  # Always on a pull request: a required status check that only sometimes
+  # reports would block merges forever.
   pull_request:
-    paths:
-      - Dockerfile
-      - '**/Dockerfile'
-      - Cargo.lock
-      - package-lock.json
-      - .forgejo/workflows/container-scan.yml
   schedule:
     - cron: '0 4 * * 1'
   workflow_dispatch:
