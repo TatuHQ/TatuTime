@@ -22,7 +22,7 @@ services:
       TATU_SMTP_FROM: ${TATU_SMTP_FROM:-noreply@tatutime.local}
 
   mailpit:
-    image: axllent/mailpit:v1.31.6
+    image: axllent/mailpit:v1.34.0
     restart: unless-stopped
     ports:
       # Loopback only: the inbox holds every captured message, including any

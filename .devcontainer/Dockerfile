@@ -1,6 +1,6 @@
 FROM node:26-trixie-slim AS node
 
-FROM rust:1.99.1-slim-trixie@sha256:1a939748a7cbab172de91a014e3804a97af1394a8c844faa67fce9401c4e40fb
+FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

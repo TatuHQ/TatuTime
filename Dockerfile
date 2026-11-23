@@ -1,11 +1,11 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.29
 
 # ---------------------------------------------------------------------------
 # Builder: the exact toolchain rust-toolchain.toml pins, so the image is built
 # by the same compiler CI and developers use. Pinned by tag *and* digest: the
 # digest is what makes the build reproducible, the tag keeps it readable.
 # ---------------------------------------------------------------------------
-FROM rust:1.99.1-slim-trixie@sha256:1a939748a7cbab172de91a014e3804a97af1394a8c844faa67fce9401c4e40fb AS builder
+FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS builder
 
 WORKDIR /build
 ENV CARGO_TERM_COLOR=never \
@@ -60,15 +60,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # Harden at runtime (compose does this by default):
 #   --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp
 # ---------------------------------------------------------------------------
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:cb87acc574abe719b6e5c547384defa2f7b1f24af9605d3f618cf852495d8be2
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:532c7a94f9e96ba9db75eb9388f4227751131c7cb0a411d1a8521af4096135de
 
 LABEL org.opencontainers.image.title="TatuTime" \
   org.opencontainers.image.description="TatuTime timesheet server (API, GUI and contract in one binary)" \
   org.opencontainers.image.vendor="TatuHQ" \
   org.opencontainers.image.licenses="AGPL-3.0-or-later" \
-  org.opencontainers.image.url="http://192.168.2.252:3000/tatuhq/TatuTime" \
-  org.opencontainers.image.source="http://192.168.2.252:3000/tatuhq/TatuTime" \
-  org.opencontainers.image.documentation="http://192.168.2.252:3000/tatuhq/TatuTime#README" \
+  org.opencontainers.image.url="https://forge.ciurleo.com/tatuhq/TatuTime" \
+  org.opencontainers.image.source="https://forge.ciurleo.com/tatuhq/TatuTime" \
+  org.opencontainers.image.documentation="https://forge.ciurleo.com/tatuhq/TatuTime#README" \
   org.opencontainers.image.base.name="gcr.io/distroless/cc-debian13:nonroot"
 
 # Fixed uid/gid so bind mounts and volumes have a stable owner. No passwd entry
