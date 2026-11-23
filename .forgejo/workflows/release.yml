@@ -24,10 +24,23 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 10
     steps:
-      - name: Checkout full history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
+      # Full history and every tag: the release notes are a `git log` between
+      # the previous release tag and this commit.
+      - name: Checkout full history and tags
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          # Persist the header: releasing fetches tags again below.
+          git config "http.$GITHUB_SERVER_URL/.extraheader" "AUTHORIZATION: basic $auth"
+          git fetch -q origin \
+            "+refs/heads/*:refs/remotes/origin/*" \
+            "+refs/tags/*:refs/tags/*"
+          git checkout -q "$GITHUB_SHA"
+          git log --oneline -1
 
       - name: Preflight the tools this job needs
         shell: bash

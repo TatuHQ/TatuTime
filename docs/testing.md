@@ -97,16 +97,17 @@ a recorded baseline.
 
 ## CI gates
 
-The workflow is [`.forgejo/workflows/ci.yml`](../.forgejo/workflows/ci.yml).
+The workflow is [`.forgejo/workflows/ci.yml`](../.forgejo/workflows/ci.yml). It
+uses no external actions: checkout is plain `git`, and the toolchains come from
+the pinned job images.
 
 | Job | What it checks |
 | --- | --- |
-| `lint-test` | `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked --all-targets` in the pinned Rust image |
-| `build-image` | Builds the container on pull requests and publishes to the Forgejo registry on pushes to `main` |
-| `actionlint` | Lints the Forgejo Actions workflows (the files are named explicitly, because actionlint only auto-detects `.github/workflows`) |
+| `test` | Asserts the image's `rustc` matches `rust-toolchain.toml`, then `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked --all-targets` |
+| `deps` | `cargo deny check advisories licenses sources bans` |
 | `gui-test` | Builds the release binary, runs the real-browser gate twice (embedded and `--dev-web-dir`), then the jsdom/contrast/live suites |
-| `secret-scan` | Runs gitleaks over the full git history |
-| `supply-chain` | Runs `cargo deny check` and generates a best-effort CycloneDX SBOM |
+| `secrets` | Runs gitleaks over the full git history and lints the workflow files with actionlint |
+| `image` | Builds the container, scans it with Trivy (CRITICAL/HIGH, fixed findings only, honouring `.trivyignore`) and publishes it on pushes to `main`. This replaces the standalone `container-scan.yml`; branch protection requires `CI / image (pull_request)` |
 
 The shared testing rules are references, not duplicated here:
 [`AgentRules/test/unit.md`](../AgentRules/test/unit.md),
