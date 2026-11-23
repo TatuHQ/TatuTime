@@ -119,19 +119,14 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
+    container:
+      image: 192.168.2.252:3000/tatuhq/ci-base:latest
     steps:
       - name: Checkout
         uses: http://192.168.2.252:3000/tatuhq/actions-checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Resolve the workspace's host path
-        run: |
-          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
-          test -n "$ws"
-          echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
-
       - name: Lint workflows
-        run: |
-          docker run --rm -v "$WORKSPACE_HOST:/repo:ro" --workdir /repo rhysd/actionlint:1.7.12 -color
+        run: actionlint -color
 
   gui-test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
@@ -154,7 +149,9 @@ jobs:
 
       - name: Build server binary
         run: |
-          docker run --rm -v "$WORKSPACE_HOST:/repo" -w /repo \
+          docker rm -f "tt-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" 2>/dev/null || true
+          docker run --rm --name "tt-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            -v "$WORKSPACE_HOST:/repo" -w /repo \
             -v forgejo-sccache:/sccache \
             -v forgejo-cargo-registry:/usr/local/cargo/registry \
             -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
@@ -193,7 +190,7 @@ jobs:
           echo "TT_HOST=$GW" >> "$GITHUB_ENV"
           NAME="tt-gui-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           docker rm -f "$NAME" 2>/dev/null || true
-          docker run -d --name "$NAME" \
+          docker run -d --rm --name "$NAME" \
             -p 8080 \
             -v "$WORKSPACE_HOST:/repo:ro" -v /data \
             -e TATU_DATA_DIR=/data -e TATU_PORT=8080 \
@@ -214,12 +211,14 @@ jobs:
           exit 1
 
       - name: Run jsdom harness
+        env:
+          TT_GUI_BASE: http://${{ env.TT_HOST }}:${{ env.TT_PORT }}
         run: |
-          docker run --rm --network host \
-            -v "$WORKSPACE_HOST/gui-test:/gui" -v "$WORKSPACE_HOST/web:/web:ro" \
-            -e TT_GUI_BASE="http://localhost:$TT_PORT" \
-            -w /gui node:24-slim \
-            bash -c "npm ci --no-audit --no-fund && node contrast.mjs && npm run test:jsdom --silent && node gui.mjs"
+          cd gui-test
+          npm ci --no-audit --no-fund
+          node contrast.mjs
+          npm run test:jsdom --silent
+          node gui.mjs
 
       - name: Stop server
         if: always()
@@ -232,20 +231,16 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
+    container:
+      image: 192.168.2.252:3000/tatuhq/ci-base:latest
     steps:
       - name: Checkout full history
         uses: http://192.168.2.252:3000/tatuhq/actions-checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
 
-      - name: Resolve the workspace's host path
-        run: |
-          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
-          test -n "$ws"
-          echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
-
       - name: Gitleaks
-        run: docker run --rm -v "$WORKSPACE_HOST:/repo:ro" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact
+        run: gitleaks git . --redact --no-banner
 
   supply-chain:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false

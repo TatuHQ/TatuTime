@@ -1,9 +1,13 @@
 name: Container scan
 
-# Scans the image CI publishes (or builds one when there is nothing to pull),
-# with Trivy: CRITICAL/HIGH, fixed findings only, exit code 1. Repositories
-# without a Dockerfile fall back to a filesystem scan, so every repo in the
-# organisation is covered.
+# Builds (or reuses) the repository's image and scans it with Trivy:
+# CRITICAL/HIGH, fixed findings only, exit code 1. Repositories without a
+# Dockerfile fall back to a filesystem scan, so every repo in the organisation
+# is covered.
+#
+# Trivy runs inside the job container (tatuhq/ci-base ships the binary), so a
+# scan never creates a helper container on the UnRaid host; only docker build
+# and pull touch the daemon.
 #
 # The org policy (see .forgejo/workflows/policy.yml) fails any repo where this
 # file is missing, which is how "scanning is required" is enforced.
@@ -19,59 +23,38 @@ on:
 
 env:
   REGISTRY: 192.168.2.252:3000
-  TRIVY: aquasec/trivy:0.67.2
 
 jobs:
   container-scan:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 60
+    container:
+      image: 192.168.2.252:3000/tatuhq/ci-base:latest
+      volumes:
+        - forgejo-trivy-cache:/root/.cache/trivy
     steps:
       - uses: http://192.168.2.252:3000/tatuhq/actions-checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      # The image published by the repo's own CI is reused when there is one:
-      # rebuilding it here duplicated the most expensive step of the pipeline.
-      # Pull requests have no published image (CI only pushes from main), so
-      # those still build locally.
       - name: Scan the image CI already built, or build it
         run: |
           set -eu
 
-          # The checkout lives in a Docker volume: a sibling container needs the
-          # volume's host path, not $PWD.
-          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
-          test -n "$ws"
-
-          # A repository may carry .trivyignore for findings it cannot fix yet.
-          # It is mounted and passed explicitly so the exception stays auditable
-          # in git rather than living in a runner.
-          trivy_args=""
+          ignore_args=""
           if [ -f .trivyignore ]; then
-            trivy_args="--ignorefile /ignore/.trivyignore"
+            ignore_args="--ignorefile .trivyignore"
             echo "using .trivyignore from the repository"
           fi
 
           scan_image() {
-            docker run --rm \
-              -v /var/run/docker.sock:/var/run/docker.sock \
-              -v forgejo-trivy-cache:/root/.cache/trivy \
-              -v "$ws:/ignore:ro" \
-              "$TRIVY" image --image-src docker \
+            trivy image --image-src docker \
               --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-              $trivy_args --format table "$1"
-          }
-
-          scan_tree() {
-            docker run --rm \
-              -v "$ws:/src:ro" \
-              -v "$ws:/ignore:ro" \
-              -v forgejo-trivy-cache:/root/.cache/trivy \
-              "$TRIVY" fs --scanners vuln \
-              --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-              $trivy_args --format table /src
+              $ignore_args --format table "$1"
           }
 
           if [ ! -f Dockerfile ]; then
-            scan_tree
+            trivy fs --scanners vuln \
+              --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+              $ignore_args --format table .
             exit 0
           fi
 
