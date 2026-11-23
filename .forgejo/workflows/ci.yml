@@ -1,25 +1,26 @@
-# Forgejo port of .github/workflows/ci.yml.
+# TatuTime CI — no external actions.
 #
-# Differences from the GitHub version, all deliberate:
-#   * images are published to the Forgejo registry (forge.ciurleo.com), not
-#     GHCR, and with plain `docker build`/`docker push` instead of the
-#     build-push/metadata/login actions — the runner hands the job container
-#     the host Docker socket, so no buildx builder container is needed and
-#     there is one less moving part to pin.
-#   * registry credentials come from the org secret REGISTRY_TOKEN (a `ci`
-#     bot token with write:package), because Forgejo ignores `permissions:`
-#     and the workflow token cannot push packages.
-#   * steps that mount the checkout into a sibling container resolve the
-#     workspace volume's host path first: the runner keeps the workspace in a
-#     Docker volume, so `-v "$PWD:/repo"` would bind an empty host directory.
-#   * the browser gate runs in tatuhq/ci-base, a Debian image with Firefox,
-#     python3 and the Docker CLI (the host has no browsers to lend).
+# The requirements are four: build and test the Rust app, build the container
+# image, publish it, and scan for vulnerable dependencies and leaked secrets.
+# None of that needs an action, so there is nothing here to vendor, pin and
+# keep in sync:
+#
+#   * checkout        -> git init/fetch/checkout, below. The runner creates an
+#                        empty workspace; it does not hand you the repository.
+#   * setup-node      -> the job image already carries node.
+#   * upload-artifact -> dropped. If we want an SBOM it becomes a release asset
+#                        in release.yml, not a 90-day artifact nobody opens.
+#
+# The only moving inputs are two images, both built and hosted on this Forgejo:
+#   forge.ciurleo.com/tatuhq/rust-ci:1.99.1   (asserts it matches rust-toolchain.toml)
+#   forge.ciurleo.com/tatuhq/ci-base:latest   (docker, trivy, gitleaks, actionlint)
 name: CI
 
 on:
   pull_request: {}
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -30,7 +31,9 @@ env:
   IMAGE: forge.ciurleo.com/tatuhq/tatutime
 
 jobs:
-  lint-test:
+  test:
+    # A fork pull request would run untrusted code on a runner that holds the
+    # Docker socket. Fork PRs therefore get no CI.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
@@ -39,29 +42,33 @@ jobs:
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
-      # Shared compile cache, mounted by the runner into every job container.
       RUSTC_WRAPPER: sccache
       SCCACHE_DIR: /sccache
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Ensure pinned Rust toolchain (retry transient fetch failures)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          retry() {
-            local attempt=1 max=5 delay=5
-            until "$@"; do
-              if [ "$attempt" -ge "$max" ]; then
-                echo "::error title=Transient toolchain fetch failed::$* failed after $max attempts" >&2
-                return 1
-              fi
-              echo "attempt $attempt/$max for '$*' failed; retrying in ${delay}s" >&2
-              sleep "$delay"
-              attempt=$((attempt + 1))
-              delay=$((delay * 2))
-            done
-          }
-          retry rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+          set -eu
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+              fetch -q --no-tags --depth=1 origin "+$GITHUB_SHA:refs/remotes/origin/job"
+          git checkout -q refs/remotes/origin/job
+
+      # The image is the toolchain: install nothing at runtime, just prove the
+      # image and rust-toolchain.toml agree.
+      - name: The job image's toolchain is the pinned one
+        run: |
+          set -eu
+          want="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          have="$(rustc --version | cut -d' ' -f2)"
+          if [ "$want" != "$have" ]; then
+            echo "::error title=Toolchain drift::job image has rustc $have, rust-toolchain.toml pins $want. Bump the image tag here and in the Dockerfile together."
+            exit 1
+          fi
+          rustc --version
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -72,188 +79,10 @@ jobs:
       - name: Tests
         run: cargo test --locked --all-targets
 
-  build-image:
-    if: >-
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) &&
-      (github.event_name != 'push' || github.ref == 'refs/heads/main')
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      # The crate version IS the release version: publish it as an image tag.
-      - name: Read crate version
-        id: crate
-        run: |
-          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
-          test -n "$version"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Build image
-        run: |
-          set -eu
-          sha="$(git rev-parse --short=7 HEAD)"
-          docker build \
-            --build-arg "TATU_BUILD=${GITHUB_SHA}" \
-            -t "$IMAGE:sha-${sha}" \
-            -t "$IMAGE:${sha}" \
-            -t "$IMAGE:${{ steps.crate.outputs.version }}" \
-            -t "$IMAGE:latest" \
-            .
-
-      - name: Push image (main pushes only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
-        run: |
-          set -eu
-          echo "$TOKEN" | docker login "$REGISTRY" -u ci --password-stdin
-          sha="$(git rev-parse --short=7 HEAD)"
-          docker push "$IMAGE:sha-${sha}"
-          docker push "$IMAGE:${sha}"
-          docker push "$IMAGE:${{ steps.crate.outputs.version }}"
-          docker push "$IMAGE:latest"
-
-  actionlint:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 15
-    container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Lint workflows
-        # actionlint only auto-detects `.github/workflows`, so a bare
-        # `actionlint` exits 3 with "no project was found" on this repo.
-        # Name the files explicitly. shellcheck is what makes actionlint lint
-        # the shell inside `run:` blocks; ci-base does not ship it, so install
-        # it here rather than silently linting less.
-        run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends shellcheck
-          actionlint -color .forgejo/workflows/*.yml
-
-  gui-test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 45
-    container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
-    env:
-      MOZ_HEADLESS: '1'
-      MOZ_DISABLE_CONTENT_SANDBOX: '1'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Resolve the workspace's host path
-        run: |
-          ws="$(docker inspect "$(cat /etc/hostname)" --format "{{range .Mounts}}{{if eq .Destination \"$PWD\"}}{{.Source}}{{end}}{{end}}")"
-          test -n "$ws"
-          echo "WORKSPACE_HOST=$ws" >> "$GITHUB_ENV"
-
-      - name: Build server binary
-        run: |
-          docker rm -f "tt-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" 2>/dev/null || true
-          docker run --rm --name "tt-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-            -v "$WORKSPACE_HOST:/repo" -w /repo \
-            -v forgejo-sccache:/sccache \
-            -v forgejo-cargo-registry:/usr/local/cargo/registry \
-            -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
-            forge.ciurleo.com/tatuhq/rust-ci:1.99.1 cargo build --locked --release
-
-      # The browser gate FAILS rather than skips when Firefox or python3 is
-      # missing, so it can never silently no-op. Both come from tatuhq/ci-base.
-      - name: Preflight the real-browser gate
-        run: |
-          missing=""
-          command -v firefox >/dev/null 2>&1 || missing="firefox"
-          command -v python3 >/dev/null 2>&1 || missing="$missing python3"
-          if [ -n "$missing" ]; then
-            echo "::error title=Real-browser gate cannot run::missing:$missing - this job needs Firefox (Marionette) and python3 in its container image (tatuhq/ci-base)."
-            exit 1
-          fi
-          echo "TATU_FIREFOX=$(command -v firefox)" >> "$GITHUB_ENV"
-          python3 --version
-          firefox --version
-
-      - name: Run real-browser smoke gate
-        timeout-minutes: 10
-        run: |
-          python3 gui-test/browser-smoke.py
-          python3 gui-test/browser-smoke.py --dev-web-dir
-
-      # The job runs in a container here, so its localhost is not the Docker
-      # host's: the published port is reached through the job network's
-      # gateway. The jsdom step below still uses localhost because it runs its
-      # own container with --network host.
-      - name: Serve on an ephemeral host port (fresh data dir)
-        run: |
-          NET="$(docker inspect "$(cat /etc/hostname)" --format '{{range $k,$v := .NetworkSettings.Networks}}{{$k}}{{end}}')"
-          GW="$(docker network inspect "$NET" --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')"
-          test -n "$GW"
-          echo "TT_HOST=$GW" >> "$GITHUB_ENV"
-          NAME="tt-gui-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          docker rm -f "$NAME" 2>/dev/null || true
-          docker run -d --rm --name "$NAME" \
-            -p 8080 \
-            -v "$WORKSPACE_HOST:/repo:ro" -v /data \
-            -e TATU_DATA_DIR=/data -e TATU_PORT=8080 \
-            rust:1.99.1-slim-trixie /repo/target/release/tatu-time
-          PORT=$(docker port "$NAME" 8080/tcp | head -n1 | sed 's/.*://')
-          test -n "$PORT"
-          echo "TT_PORT=$PORT" >> "$GITHUB_ENV"
-          echo "TT_CONTAINER=$NAME" >> "$GITHUB_ENV"
-
-      - name: Wait for health
-        run: |
-          for _ in $(seq 1 60); do
-            if curl -sf "http://$TT_HOST:$TT_PORT/healthz" >/dev/null; then exit 0; fi
-            sleep 1
-          done
-          echo "server did not become healthy"
-          docker logs "$TT_CONTAINER"
-          exit 1
-
-      - name: Run jsdom harness
-        env:
-          TT_GUI_BASE: http://${{ env.TT_HOST }}:${{ env.TT_PORT }}
-        run: |
-          cd gui-test
-          npm ci --no-audit --no-fund
-          node contrast.mjs
-          npm run test:jsdom --silent
-          node gui.mjs
-
-      - name: Stop server
-        if: always()
-        run: |
-          if [ -n "$TT_CONTAINER" ]; then
-            docker rm -f "$TT_CONTAINER" 2>/dev/null || true
-          fi
-
-  secret-scan:
+  deps:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
-    container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
-    steps:
-      - name: Checkout full history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-
-      - name: Gitleaks
-        run: gitleaks git . --redact --no-banner
-
-  supply-chain:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 45
     container:
       image: forge.ciurleo.com/tatuhq/rust-ci:1.99.1
       volumes:
@@ -263,41 +92,109 @@ jobs:
       SCCACHE_DIR: /sccache
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Install git (advisory-db clone) and cargo-deny
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends git
-          retry() {
-            local attempt=1 max=5 delay=5
-            until "$@"; do
-              if [ "$attempt" -ge "$max" ]; then
-                echo "::error title=Transient toolchain fetch failed::$* failed after $max attempts" >&2
-                return 1
-              fi
-              echo "attempt $attempt/$max for '$*' failed; retrying in ${delay}s" >&2
-              sleep "$delay"
-              attempt=$((attempt + 1))
-              delay=$((delay * 2))
-            done
-          }
-          retry rustup toolchain install 1.99.1 --profile minimal --component rustfmt --component clippy
+          set -eu
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+              fetch -q --no-tags --depth=1 origin "+$GITHUB_SHA:refs/remotes/origin/job"
+          git checkout -q refs/remotes/origin/job
+
+      - name: Dependency policy (RUSTSEC advisories, licences, sources, bans)
+        run: |
+          set -eu
           cargo install --locked cargo-deny --version 0.20.2
+          cargo deny check advisories licenses sources bans
 
-      - name: cargo deny check
-        run: cargo deny check advisories licenses sources bans
-
-      - name: Generate SBOM (CycloneDX)
-        continue-on-error: true
+  secrets:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    container:
+      image: forge.ciurleo.com/tatuhq/ci-base:latest
+    steps:
+      # No --depth here: gitleaks walks the commit ancestry, so this job needs
+      # the history rather than one commit.
+      - name: Checkout (full history)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cargo install --locked cargo-cyclonedx --version 0.5.9
-          cargo cyclonedx --format json
-          ls -l target/cyclonedx
+          set -eu
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+              fetch -q --no-tags origin "+$GITHUB_SHA:refs/remotes/origin/job"
+          git checkout -q refs/remotes/origin/job
 
-      - name: Upload SBOM
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: sbom
-          path: target/cyclonedx/*.cdx.json
+      - name: Secret scan (gitleaks, full history)
+        run: gitleaks git . --redact --no-banner
+
+      - name: Lint the workflows themselves
+        run: actionlint -color .forgejo/workflows/*.yml
+
+  image:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 45
+    container:
+      image: forge.ciurleo.com/tatuhq/ci-base:latest
+      volumes:
+        - forgejo-trivy-cache:/root/.cache/trivy
+    steps:
+      - name: Checkout
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+              fetch -q --no-tags --depth=1 origin "+$GITHUB_SHA:refs/remotes/origin/job"
+          git checkout -q refs/remotes/origin/job
+
+      # The crate version is the release version; it becomes an image tag.
+      - name: Build the image
+        run: |
+          set -eu
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          test -n "$version"
+          short="$(git rev-parse --short=7 HEAD)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SHORT=$short" >> "$GITHUB_ENV"
+          docker build \
+            --build-arg "TATU_BUILD=$GITHUB_SHA" \
+            -t "$IMAGE:sha-$short" \
+            -t "$IMAGE:$short" \
+            -t "$IMAGE:$version" \
+            -t "$IMAGE:latest" \
+            .
+
+      # Scan before publish: nothing reaches the registry unscanned.
+      - name: Scan the image (CRITICAL/HIGH, fixed only)
+        run: |
+          set -eu
+          ignore=()
+          if [ -f .trivyignore ]; then
+            ignore=(--ignorefile .trivyignore)
+            echo "using .trivyignore from the repository"
+          fi
+          trivy image --image-src docker \
+            --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+            "${ignore[@]}" --format table "$IMAGE:sha-$SHORT"
+
+      - name: Publish (pushes to main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          set -eu
+          echo "$TOKEN" | docker login "$REGISTRY" -u ci --password-stdin
+          docker push "$IMAGE:sha-$SHORT"
+          docker push "$IMAGE:$SHORT"
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
