@@ -39,22 +39,24 @@ jobs:
         run: |
           set -eu
 
-          ignore_args=""
+          # Bash arrays, not a string: an empty string would expand to an
+          # empty argument and a filled one splits on whitespace (SC2086).
+          ignore_args=()
           if [ -f .trivyignore ]; then
-            ignore_args="--ignorefile .trivyignore"
+            ignore_args=(--ignorefile .trivyignore)
             echo "using .trivyignore from the repository"
           fi
 
           scan_image() {
             trivy image --image-src docker \
               --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-              $ignore_args --format table "$1"
+              "${ignore_args[@]}" --format table "$1"
           }
 
           if [ ! -f Dockerfile ]; then
             trivy fs --scanners vuln \
               --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
-              $ignore_args --format table .
+              "${ignore_args[@]}" --format table .
             exit 0
           fi
 
@@ -78,11 +80,11 @@ jobs:
 
           # Repo Dockerfiles gate their expensive layers on a build arg; feed
           # the ones they declare so a local build matches what CI produces.
-          args=""
-          grep -q '^ARG CACHE_BUSTER' Dockerfile && args="$args --build-arg CACHE_BUSTER=${GITHUB_SHA}"
-          grep -q '^ARG CACHEBUST' Dockerfile && args="$args --build-arg CACHEBUST=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          grep -q '^ARG BUILD_NUMBER' Dockerfile && args="$args --build-arg BUILD_NUMBER=${GITHUB_RUN_NUMBER}"
-          docker build $args -t "forgejo-scan:${GITHUB_SHA}" .
+          build_args=()
+          grep -q '^ARG CACHE_BUSTER' Dockerfile && build_args+=(--build-arg "CACHE_BUSTER=${GITHUB_SHA}")
+          grep -q '^ARG CACHEBUST' Dockerfile && build_args+=(--build-arg "CACHEBUST=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+          grep -q '^ARG BUILD_NUMBER' Dockerfile && build_args+=(--build-arg "BUILD_NUMBER=${GITHUB_RUN_NUMBER}")
+          docker build "${build_args[@]}" -t "forgejo-scan:${GITHUB_SHA}" .
           scan_image "forgejo-scan:${GITHUB_SHA}"
 
       - name: Remove the locally built image

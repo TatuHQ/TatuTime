@@ -1,7 +1,7 @@
 # Base: upstream gitleaks default config (auto-generated from
 # cmd/generate/config/main.go). DO NOT regenerate over this file without
 # re-applying the repository-specific exemptions marked LOCAL below — CI
-# (.github/workflows/ci.yml, "Secret scanning") depends on them for the
+# (.forgejo/workflows/ci.yml, "Secret scanning") depends on them for the
 # reviewed synthetic fixtures already in git history (#334). Splitting into
 # an `extends` overlay was evaluated (#192) and rejected: `extends` path
 # resolution in the pinned container could not be proven rule-loading-safe,

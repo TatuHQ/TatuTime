@@ -126,7 +126,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Lint workflows
-        run: actionlint -color
+        # actionlint only auto-detects `.github/workflows`, so a bare
+        # `actionlint` exits 3 with "no project was found" on this repo.
+        # Name the files explicitly. shellcheck is what makes actionlint lint
+        # the shell inside `run:` blocks; ci-base does not ship it, so install
+        # it here rather than silently linting less.
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends shellcheck
+          actionlint -color .forgejo/workflows/*.yml
 
   gui-test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false

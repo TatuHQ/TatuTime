@@ -30,7 +30,7 @@ The GUI is a presentation layer and nothing more — it never reads storage.
 
 This repository is **`main`-only**: there is no `develop` branch and none is
 expected. Every change — feature, fix, chore or dependency bump — is proposed as
-a pull request branched from `main` and merged back into `main`, and Dependabot
+a pull request branched from `main` and merged back into `main`, and Renovate
 targets `main` too. The shared rules in
 [`AgentRules/coding/branching-and-git.md`](AgentRules/coding/branching-and-git.md)
 describe a Gitflow flow with a `develop` branch; for this repository, read them
@@ -46,14 +46,14 @@ PR bumps the patch inside the change that lands, and the merged commit is the
 one that gets tagged. **Bump the patch in your PR.**
 
 Releasing is no longer a manual step.
-[`.github/workflows/release.yml`](.github/workflows/release.yml) runs on every
-push to `main` and releases the commit it is given: it tags that commit
-`v<version>` (annotated, as every existing tag is) and creates the GitHub
-Release with generated notes.
+[`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml) runs on every
+push to `main` and releases the commit it is given: it creates the annotated
+tag `v<version>` and the Forgejo release, whose notes are built from the
+`git log` commits since the previous release.
 
 A version that is already tagged falls back to build metadata instead of
 colliding, so no commit can go unreleased: a merge that carries no bump — a
-Dependabot dependency bump, which cannot edit `Cargo.toml`, or any human PR that
+Renovate dependency bump, which cannot edit `Cargo.toml`, or any human PR that
 forgets the bump — is released as `v<version>+<short-sha>`, semver build metadata
 identifying the commit. The workflow never deletes, moves or rewrites an existing
 tag or release, and re-running it on a commit that already has its tag and
@@ -63,21 +63,14 @@ the `v0.1.8` release notes is no longer needed.
 
 ### Dependency updates
 
-Dependabot groups scheduled Cargo, npm, Docker, and GitHub Actions version
-updates into one weekly PR when updates are available. See
-[`.github/dependabot.yml`](.github/dependabot.yml). Security updates may arrive
-separately. A PR classified as a patch or minor update is labelled `automerge`
-and enrolled in GitHub's native
-auto-merge by
-[`.github/workflows/dependabot-automerge.yml`](.github/workflows/dependabot-automerge.yml).
-For an eligible bump the workflow records the owner's approval with
-`DEPENDABOT_AUTOMERGE_TOKEN` before enrolling it in native auto-merge, so the
-review gate and all required CI checks still apply; a push dismisses the
-approval and re-runs the workflow, which approves the new head. Major and
-unclassified bumps must be merged manually after the same requirements are
-met. Labelling uses the built-in Actions token; the owner token is used only
-to approve and to enroll or remove a PR from native auto-merge, so the
-resulting push can trigger the release workflow.
+Renovate — the replacement for GitHub's Dependabot — runs centrally for the
+`tatuhq` organisation and opens one grouped PR of scheduled Cargo, npm, Docker
+base-image and action-pin updates when updates are available. See
+[`renovate.json`](renovate.json); security updates may arrive separately.
+Forgejo has no Dependabot: Renovate opens the pull requests and they are merged
+like any other, after the required checks pass. Review major bumps (and anything
+unclassified) against their release notes before merging; patch and minor bumps
+are otherwise routine.
 
 ### Architecture invariants
 
