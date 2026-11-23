@@ -33,7 +33,7 @@ jobs:
       volumes:
         - forgejo-trivy-cache:/root/.cache/trivy
     steps:
-      - uses: http://192.168.2.252:3000/tatuhq/actions-checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       - name: Scan the image CI already built, or build it
         run: |
