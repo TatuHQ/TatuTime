@@ -23,8 +23,8 @@ image. To run the published image instead, pull it and tag it locally under the
 name Compose expects:
 
 ```sh
-docker pull ghcr.io/tatuhq/tatutime:latest
-docker tag ghcr.io/tatuhq/tatutime:latest tatutime:latest
+docker pull 192.168.2.252:3000/tatuhq/tatutime:latest
+docker tag 192.168.2.252:3000/tatuhq/tatutime:latest tatutime:latest
 docker compose up -d
 ```
 
@@ -179,15 +179,15 @@ a crash between a run and the state write costs at most one duplicate.
 CI publishes on every push to `main`:
 
 ```
-ghcr.io/tatuhq/tatutime:latest
-ghcr.io/tatuhq/tatutime:<version>
-ghcr.io/tatuhq/tatutime:sha-<short-sha>
+192.168.2.252:3000/tatuhq/tatutime:latest
+192.168.2.252:3000/tatuhq/tatutime:<version>
+192.168.2.252:3000/tatuhq/tatutime:sha-<short-sha>
 ```
 
 `:<version>` is the crate version in `Cargo.toml`, which is also the release
 version and the `v<version>` git tag: pin it when you want the release, or the
 `sha-`-prefixed tag when you want a fixed build. The image is published at
-`ghcr.io/tatuhq/tatutime` as `:latest`, `:<version>` and
+`192.168.2.252:3000/tatuhq/tatutime` as `:latest`, `:<version>` and
 `:sha-<short>`; check the registry package visibility (a public package pulls
 anonymously without credentials).
 

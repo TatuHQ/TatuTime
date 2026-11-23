@@ -66,9 +66,9 @@ LABEL org.opencontainers.image.title="TatuTime" \
   org.opencontainers.image.description="TatuTime timesheet server (API, GUI and contract in one binary)" \
   org.opencontainers.image.vendor="TatuHQ" \
   org.opencontainers.image.licenses="AGPL-3.0-or-later" \
-  org.opencontainers.image.url="https://github.com/TatuHQ/TatuTime" \
-  org.opencontainers.image.source="https://github.com/TatuHQ/TatuTime" \
-  org.opencontainers.image.documentation="https://github.com/TatuHQ/TatuTime#README" \
+  org.opencontainers.image.url="http://192.168.2.252:3000/tatuhq/TatuTime" \
+  org.opencontainers.image.source="http://192.168.2.252:3000/tatuhq/TatuTime" \
+  org.opencontainers.image.documentation="http://192.168.2.252:3000/tatuhq/TatuTime#README" \
   org.opencontainers.image.base.name="gcr.io/distroless/cc-debian13:nonroot"
 
 # Fixed uid/gid so bind mounts and volumes have a stable owner. No passwd entry

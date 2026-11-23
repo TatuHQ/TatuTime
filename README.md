@@ -109,9 +109,9 @@ docker compose --profile cli run --rm tatutime-cli --backup /backups/monday.tar.
 Published images are available from the project registry on pushes to `main`:
 
 ```
-ghcr.io/tatuhq/tatutime:latest
-ghcr.io/tatuhq/tatutime:<version>
-ghcr.io/tatuhq/tatutime:sha-<short>
+192.168.2.252:3000/tatuhq/tatutime:latest
+192.168.2.252:3000/tatuhq/tatutime:<version>
+192.168.2.252:3000/tatuhq/tatutime:sha-<short>
 ```
 
 `:<version>` is the crate version of that release (the same number the

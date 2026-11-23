@@ -8,9 +8,9 @@ Organisation-wide rules live in [`AgentRules/`](AgentRules/) and apply to every 
 Read them before making changes. This file records only what is specific to this repository.
 
 **`AgentRules/` is synced automatically from
-[TatuAgentRules](https://github.com/TatuHQ/TatuAgentRules), the single source of
-truth shared with [TatuTestAPI](https://github.com/TatuHQ/TatuTestAPI) and
-[TatuTestGUI](https://github.com/TatuHQ/TatuTestGUI). Do not edit
+[TatuAgentRules](http://192.168.2.252:3000/tatuhq/TatuAgentRules), the single source of
+truth shared with [TatuTestAPI](http://192.168.2.252:3000/tatuhq/TatuTestAPI) and
+[TatuTestGUI](http://192.168.2.252:3000/tatuhq/TatuTestGUI). Do not edit
 files under `AgentRules/` in this repository — submit changes against TatuAgentRules instead and
 they will arrive here as an automated pull request.**
 

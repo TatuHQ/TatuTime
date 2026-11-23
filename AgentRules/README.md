@@ -1,7 +1,7 @@
 # AgentRules
 
 Organisation-wide rules for AI agents in TatuHQ repositories, synced from
-[TatuAgentRules](https://github.com/TatuHQ/TatuAgentRules). **Do not edit files
+[TatuAgentRules](http://192.168.2.252:3000/tatuhq/TatuAgentRules). **Do not edit files
 here**: the next sync overwrites them — change them in the source repository instead. Rules
 specific to one repository belong in that repository's own `AGENTS.md`.
 

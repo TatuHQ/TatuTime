@@ -1,14 +1,14 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>TatuTime</Name>
-  <Repository>ghcr.io/tatuhq/tatutime:latest</Repository>
-  <Registry>https://github.com/TatuHQ/TatuTime/pkgs/container/tatutime</Registry>
+  <Repository>192.168.2.252:3000/tatuhq/tatutime:latest</Repository>
+  <Registry>http://192.168.2.252:3000/tatuhq/TatuTime/pkgs/container/tatutime</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>false</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/TatuHQ/TatuTime/issues</Support>
-  <Project>https://github.com/TatuHQ/TatuTime</Project>
+  <Support>http://192.168.2.252:3000/tatuhq/TatuTime/issues</Support>
+  <Project>http://192.168.2.252:3000/tatuhq/TatuTime</Project>
   <Overview>TatuTime is a self-hosted timesheet server: one Rust binary serves the REST API, the browser GUI and the OpenAPI docs. Data is file-based JSON, so there is no database. The published image is distroless (no shell, no package manager) and runs as the fixed non-root user 10001:10001; the Unraid Console button will therefore not open a terminal, which is expected. Use docker logs TatuTime from an Unraid terminal instead. First run: open the WebUI and complete the admin startup wizard (administrator, then company, then currency). All persistent state lives on the /data path.</Overview>
   <Category>Productivity: Tools:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>

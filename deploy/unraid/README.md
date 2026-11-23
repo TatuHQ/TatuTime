@@ -28,7 +28,7 @@ non-root uid **10001**, and only `/data` writable.
 
 | Item | Value |
 |---|---|
-| Image | `ghcr.io/tatuhq/tatutime:latest` (published by CI; pin a release with `:<version>`) |
+| Image | `192.168.2.252:3000/tatuhq/tatutime:latest` (published by CI; pin a release with `:<version>`) |
 | Runtime base | `gcr.io/distroless/cc-debian13:nonroot` — **no shell**, no package manager |
 | User | `10001:10001` (numeric, fixed in the image) |
 | Writable paths | `/data` (bind mount) and `/tmp` (tmpfs); nothing else |
@@ -88,7 +88,7 @@ These are the literal values for the Unraid *Add Container* / *Edit* page.
 | Unraid field | Type | Name / Target | Value |
 |---|---|---|---|
 | Name | — | container name | `TatuTime` |
-| Repository | — | image | `ghcr.io/tatuhq/tatutime:latest` |
+| Repository | — | image | `192.168.2.252:3000/tatuhq/tatutime:latest` |
 | Network Type | — | — | `Bridge` |
 | Console shell command | — | — | `None` (the image has no shell) |
 | Privileged | — | — | `false` (off) |
@@ -131,19 +131,19 @@ CI publishes on every push to `main`
 ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)):
 
 ```
-ghcr.io/tatuhq/tatutime:latest
-ghcr.io/tatuhq/tatutime:<version>
-ghcr.io/tatuhq/tatutime:sha-<short-sha>
+192.168.2.252:3000/tatuhq/tatutime:latest
+192.168.2.252:3000/tatuhq/tatutime:<version>
+192.168.2.252:3000/tatuhq/tatutime:sha-<short-sha>
 ```
 
-Published at `ghcr.io/tatuhq/tatutime` as `:latest`, `:<version>`
+Published at `192.168.2.252:3000/tatuhq/tatutime` as `:latest`, `:<version>`
 (the crate version of the release, the same number as the `v<version>` git tag)
 and `:sha-<short>`. Check the registry package visibility: when it is public, an
 anonymous `docker manifest inspect` succeeds and Unraid does **not** need
 registry credentials to pull `:latest`. Example reproducible pin:
 
 ```
-ghcr.io/tatuhq/tatutime:<version>
+192.168.2.252:3000/tatuhq/tatutime:<version>
 ```
 
 Use `:<version>` to follow releases, or the `sha-`-prefixed tag (never a bare
@@ -153,7 +153,7 @@ If the package is private, authenticate on Unraid once and pull:
 
 ```sh
 docker login ghcr.io -u <github-user> -p <PAT-with-read:packages>
-docker pull ghcr.io/tatuhq/tatutime:latest
+docker pull 192.168.2.252:3000/tatuhq/tatutime:latest
 ```
 
 ### B. Build the image on Unraid from source
@@ -163,7 +163,7 @@ compile time), so the build only needs Docker and network access:
 
 ```sh
 cd /mnt/user/appdata   # or any scratch dir large enough for target/
-git clone https://github.com/TatuHQ/TatuTime.git
+git clone http://192.168.2.252:3000/tatuhq/TatuTime.git
 cd TatuTime
 docker build -t tatutime:unraid .
 ```
@@ -179,7 +179,7 @@ forcing a pull.
 
 ```sh
 # on a machine that can pull/build
-docker save ghcr.io/tatuhq/tatutime:latest -o tatutime.tar
+docker save 192.168.2.252:3000/tatuhq/tatutime:latest -o tatutime.tar
 # on Unraid
 docker load -i tatutime.tar
 ```
@@ -391,7 +391,7 @@ docker stop TatuTime
 docker run --rm \
   -v /mnt/user/appdata/tatutime:/data \
   -v /mnt/user/backups:/backups \
-  ghcr.io/tatuhq/tatutime:latest \
+  192.168.2.252:3000/tatuhq/tatutime:latest \
   --backup /backups/tatutime-$(date +%F).tar.gz
 
 docker start TatuTime
@@ -406,7 +406,7 @@ docker stop TatuTime
 docker run --rm \
   -v /mnt/user/appdata/tatutime:/data \
   -v /mnt/user/backups:/backups \
-  ghcr.io/tatuhq/tatutime:latest \
+  192.168.2.252:3000/tatuhq/tatutime:latest \
   --restore /backups/tatutime-2026-10-19.tar.gz
 
 docker start TatuTime
@@ -425,7 +425,7 @@ writable by uid 10001.
   `/data` survives. On the terminal:
 
   ```sh
-  docker pull ghcr.io/tatuhq/tatutime:latest
+  docker pull 192.168.2.252:3000/tatuhq/tatutime:latest
   # then recreate TatuTime with the same template values
   ```
 
