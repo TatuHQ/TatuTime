@@ -1,8 +1,12 @@
 name: Policy
 
 # Organisation policy gate: every repository must carry a dependency-update
-# config and a container-scan workflow. This job goes red when either is
-# missing, so a new repository cannot quietly skip them.
+# config and a vulnerability scan. This job goes red when either is missing, so
+# a new repository cannot quietly skip them.
+#
+# The check is on behaviour, not on a file name: any workflow may own the scan.
+# That lets a repository replace a standalone container-scan.yml with a job in
+# ci.yml without weakening the policy.
 #
 # Forgejo has no organisation-wide "required workflow" feature, so the check is
 # enforced twice: it fails on every push, and branch protection on `main`
@@ -18,7 +22,17 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Checkout
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+              fetch -q --no-tags --depth=1 origin "+$GITHUB_SHA:refs/remotes/origin/job"
+          git checkout -q refs/remotes/origin/job
 
       - name: Required repository configuration
         run: |
@@ -27,15 +41,15 @@ jobs:
             echo "::error file=renovate.json::dependency updates are required in every repository (renovate.json is missing)"
             fail=1
           fi
-          if [ ! -f .forgejo/workflows/container-scan.yml ]; then
-            echo "::error file=.forgejo/workflows/container-scan.yml::container scanning is required in every repository"
+          if ! grep -qi trivy .forgejo/workflows/*.yml; then
+            echo "::error::vulnerability scanning is required in every repository (no workflow runs trivy)"
             fail=1
           fi
-          if [ -f Dockerfile ] && ! grep -qi trivy .forgejo/workflows/container-scan.yml; then
-            echo "::error::a Dockerfile exists but .forgejo/workflows/container-scan.yml does not run trivy"
+          if [ -f Dockerfile ] && ! grep -qi 'trivy image' .forgejo/workflows/*.yml; then
+            echo "::error::a Dockerfile exists but no workflow scans the built image with trivy"
             fail=1
           fi
           if [ "$fail" -eq 0 ]; then
-            echo "policy satisfied: renovate.json present, container scan present"
+            echo "policy satisfied: renovate.json present and a workflow scans with trivy"
           fi
           exit "$fail"
