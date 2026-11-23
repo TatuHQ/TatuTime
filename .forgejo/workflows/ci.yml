@@ -217,6 +217,14 @@ jobs:
           cargo deny --version
           cargo deny check advisories licenses sources bans
 
+      # Renovate updates gui-test's packages but nothing fails on a new
+      # advisory; this is the gate for the npm side of the tree.
+      - name: Audit the GUI test dependencies (npm)
+        run: |
+          set -eu
+          cd gui-test
+          npm audit --audit-level=high
+
   secrets:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
@@ -294,6 +302,36 @@ jobs:
           trivy image --image-src docker \
             --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
             "${ignore[@]}" --format table "$IMAGE:sha-$SHORT"
+
+      # Scanning proves the layers are clean; it does not prove the image can
+      # start. Run it under the documented hardening and rely on the image's own
+      # HEALTHCHECK (the binary probing /healthz) to prove distroless has every
+      # library it needs.
+      - name: Smoke-test the image (starts and becomes healthy)
+        run: |
+          set -eu
+          name="tt-smoke-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker rm -f "$name" 2>/dev/null || true
+          docker run -d --rm --name "$name" \
+            --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -v /data -v /Backup \
+            -e TATU_DATA_DIR=/data -e TATU_PORT=8080 \
+            "$IMAGE:sha-$SHORT"
+          status=starting
+          for _ in $(seq 1 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' "$name" 2>/dev/null || echo gone)"
+            case "$status" in healthy|unhealthy|gone) break ;; esac
+            sleep 1
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "::error title=Container smoke test failed::health: $status"
+            docker logs "$name" 2>&1 || true
+            docker rm -f "$name" 2>/dev/null || true
+            exit 1
+          fi
+          echo "container started and reported healthy"
+          docker rm -f "$name" 2>/dev/null || true
 
       - name: Publish (pushes to main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
