@@ -12,7 +12,7 @@
 #                        in release.yml, not a 90-day artifact nobody opens.
 #
 # The only moving inputs are two images, both built and hosted on this Forgejo:
-#   forge.ciurleo.com/tatuhq/rust-ci:1.99.1   (asserts it matches rust-toolchain.toml)
+#   forge.ciurleo.com/tatuhq/rust-ci:1.100.0   (rustc, cargo-deny, node; asserts it matches rust-toolchain.toml)
 #   forge.ciurleo.com/tatuhq/ci-base:latest   (docker, trivy, gitleaks, actionlint)
 name: CI
 
@@ -38,7 +38,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: forge.ciurleo.com/tatuhq/rust-ci:1.99.1
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
@@ -115,7 +115,7 @@ jobs:
             -v forgejo-sccache:/sccache \
             -v forgejo-cargo-registry:/usr/local/cargo/registry \
             -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
-            forge.ciurleo.com/tatuhq/rust-ci:1.99.1 cargo build --locked --release
+            forge.ciurleo.com/tatuhq/rust-ci:1.100.0 cargo build --locked --release
 
       # The browser gate FAILS rather than skips when Firefox or python3 is
       # missing, so it can never silently no-op. Both come from ci-base.
@@ -192,7 +192,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     container:
-      image: forge.ciurleo.com/tatuhq/rust-ci:1.99.1
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
@@ -214,7 +214,7 @@ jobs:
       - name: Dependency policy (RUSTSEC advisories, licences, sources, bans)
         run: |
           set -eu
-          cargo install --locked cargo-deny --version 0.20.2
+          cargo deny --version
           cargo deny check advisories licenses sources bans
 
   secrets:
