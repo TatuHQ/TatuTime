@@ -97,13 +97,13 @@ a recorded baseline.
 
 ## CI gates
 
-The workflow is [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
+The workflow is [`.forgejo/workflows/ci.yml`](../.forgejo/workflows/ci.yml).
 
 | Job | What it checks |
 | --- | --- |
 | `lint-test` | `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --locked --all-targets` in the pinned Rust image |
-| `build-image` | Builds the container on pull requests and publishes to GHCR on pushes to `main` |
-| `actionlint` | Lints the GitHub Actions workflows |
+| `build-image` | Builds the container on pull requests and publishes to the Forgejo registry on pushes to `main` |
+| `actionlint` | Lints the Forgejo Actions workflows (the files are named explicitly, because actionlint only auto-detects `.github/workflows`) |
 | `gui-test` | Builds the release binary, runs the real-browser gate twice (embedded and `--dev-web-dir`), then the jsdom/contrast/live suites |
 | `secret-scan` | Runs gitleaks over the full git history |
 | `supply-chain` | Runs `cargo deny check` and generates a best-effort CycloneDX SBOM |

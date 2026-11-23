@@ -128,7 +128,7 @@ Notes:
 ### A. Pull from the project's registry (default)
 
 CI publishes on every push to `main`
-([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)):
+([`.forgejo/workflows/ci.yml`](../../.forgejo/workflows/ci.yml)):
 
 ```
 192.168.2.252:3000/tatuhq/tatutime:latest
@@ -152,7 +152,7 @@ SHA) when you want one exact build.
 If the package is private, authenticate on Unraid once and pull:
 
 ```sh
-docker login ghcr.io -u <github-user> -p <PAT-with-read:packages>
+docker login 192.168.2.252:3000 -u <forgejo-user> -p <token-with-read:package>
 docker pull 192.168.2.252:3000/tatuhq/tatutime:latest
 ```
 

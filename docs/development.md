@@ -121,12 +121,12 @@ repository; the pages here do not duplicate them.
 ## Contributing and versioning
 
 - The repository is **`main`-only**. Branch from `main`, open a pull request
-  against `main`, and merge back into `main`. Dependabot also targets `main`.
+  against `main`, and merge back into `main`. Renovate also targets `main`.
 - **Bump the patch version in `Cargo.toml` in the change that lands.** The crate
   version is the release version.
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml) runs on
+- [`.forgejo/workflows/release.yml`](../.forgejo/workflows/release.yml) runs on
   every push to `main`, tags the merged commit `v<version>` and creates the
-  GitHub Release with generated notes. If that version is already tagged on an
+  Forgejo release with notes from `git log`. If that version is already tagged on an
   earlier commit, the commit is released as `v<version>+<short-sha>` instead;
   tags and releases are never moved or rewritten.
 - Behaviour changes ship with contract tests. The shared test policies are in

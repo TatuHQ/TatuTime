@@ -59,7 +59,7 @@ image (`npm ci` first) or a local Node 24 with the dependencies installed.
 
 The suites read the app from `../web/…`, so a container run must mount **both**
 trees: `gui-test` as the working directory and `web` next to it. This is exactly
-what CI does (`.github/workflows/ci.yml`, `gui-test` job):
+what CI does (`.forgejo/workflows/ci.yml`, `gui-test` job):
 
 ```sh
 docker run --rm --network host \
@@ -175,7 +175,7 @@ is an external `/_dev/reload.js` asset (never an inline script the app's own
 `script-src 'self'` would block), served with a JS MIME type, and an edit under
 `web/` reloads the browser by itself.
 
-It is wired into the `gui-test` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+It is wired into the `gui-test` job in [`.forgejo/workflows/ci.yml`](../.forgejo/workflows/ci.yml)
 as a host step (the pinned containers carry no browser). A preflight step fails —
 never skips — when Firefox or `python3` is missing, and the job runs the gate
 twice: embedded/production assets, then the `--dev-web-dir` dev-mode probe.
