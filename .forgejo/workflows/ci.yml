@@ -1,7 +1,7 @@
 # Forgejo port of .github/workflows/ci.yml.
 #
 # Differences from the GitHub version, all deliberate:
-#   * images are published to the Forgejo registry (192.168.2.252:3000), not
+#   * images are published to the Forgejo registry (forge.ciurleo.com), not
 #     GHCR, and with plain `docker build`/`docker push` instead of the
 #     build-push/metadata/login actions — the runner hands the job container
 #     the host Docker socket, so no buildx builder container is needed and
@@ -26,8 +26,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  REGISTRY: 192.168.2.252:3000
-  IMAGE: 192.168.2.252:3000/tatuhq/tatutime
+  REGISTRY: forge.ciurleo.com
+  IMAGE: forge.ciurleo.com/tatuhq/tatutime
 
 jobs:
   lint-test:
@@ -35,7 +35,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: 192.168.2.252:3000/tatuhq/rust-ci:1.99.1
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.99.1
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
@@ -120,7 +120,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 15
     container:
-      image: 192.168.2.252:3000/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base:latest
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +141,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: 192.168.2.252:3000/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base:latest
     env:
       MOZ_HEADLESS: '1'
       MOZ_DISABLE_CONTENT_SANDBOX: '1'
@@ -163,7 +163,7 @@ jobs:
             -v forgejo-sccache:/sccache \
             -v forgejo-cargo-registry:/usr/local/cargo/registry \
             -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
-            192.168.2.252:3000/tatuhq/rust-ci:1.99.1 cargo build --locked --release
+            forge.ciurleo.com/tatuhq/rust-ci:1.99.1 cargo build --locked --release
 
       # The browser gate FAILS rather than skips when Firefox or python3 is
       # missing, so it can never silently no-op. Both come from tatuhq/ci-base.
@@ -240,7 +240,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     container:
-      image: 192.168.2.252:3000/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base:latest
     steps:
       - name: Checkout full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -255,7 +255,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: 192.168.2.252:3000/tatuhq/rust-ci:1.99.1
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.99.1
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:

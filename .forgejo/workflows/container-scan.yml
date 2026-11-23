@@ -22,14 +22,14 @@ on:
   workflow_dispatch:
 
 env:
-  REGISTRY: 192.168.2.252:3000
+  REGISTRY: forge.ciurleo.com
 
 jobs:
   container-scan:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 60
     container:
-      image: 192.168.2.252:3000/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base:latest
       volumes:
         - forgejo-trivy-cache:/root/.cache/trivy
     steps:
