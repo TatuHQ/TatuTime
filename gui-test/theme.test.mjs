@@ -38,7 +38,7 @@ test('switch is below the rail and outside its tablist', () => {
     'the report list is a labelled button group, not a tablist');
   assert.equal(
     dom.window.document.querySelector(
-      '#tabs button:not([role="tab"]):not(#wizard-open):not(#report-links button)',
+      '#tabs button:not([role="tab"]):not(#wizard-open):not(.nav-group__toggle):not(#report-links button)',
     ),
     null,
     'every other button in the tablist is a tab',

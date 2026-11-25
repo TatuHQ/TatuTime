@@ -2539,6 +2539,79 @@ dialog.p-modal::backdrop {
    margin-top: auto;
 }
 
+/* Collapsible section headings: the label (or the Reports tab) owns the row,
+   the chevron folds the section's items away. */
+.nav-group__heading {
+   display: flex;
+   align-items: center;
+   gap: .15rem;
+}
+
+.nav-group__heading>.nav-label,
+.nav-group__heading>.p-tabs__item {
+   flex: 1;
+   min-width: 0;
+}
+
+.nav-group__toggle {
+   flex: 0 0 auto;
+   display: flex;
+   align-items: center;
+   justify-content: center;
+   width: 1.9rem;
+   min-height: 1.9rem;
+   margin: 0;
+   padding: 0;
+   border: 0;
+   border-radius: var(--radius);
+   background: none;
+   color: var(--muted);
+}
+
+.nav-group__toggle:hover {
+   background: var(--row-alt);
+   color: var(--fg);
+}
+
+.nav-group__toggle [class*="p-icon--"] {
+   margin-right: 0;
+}
+
+.nav-group__items {
+   display: flex;
+   flex-direction: column;
+   gap: .15rem;
+}
+
+.nav-group__items[hidden] {
+   display: none;
+}
+
+/* The Reports heading is the section tab that owns the shared panel, painted as
+   a heading rather than a full-height nav row. */
+.sidebar .p-tabs__link.nav-group__tab {
+   width: 100%;
+   min-height: 0;
+   margin: 0;
+   padding: .1rem .7rem 0;
+   border-left: 0;
+   border-radius: var(--radius);
+   background: none;
+   color: var(--muted);
+   font-size: .75rem;
+   font-weight: 700;
+   letter-spacing: 0;
+   text-transform: uppercase;
+   justify-content: flex-start;
+}
+
+.sidebar .p-tabs__link.nav-group__tab[aria-selected="true"] {
+   background: none;
+   color: var(--brand-deep);
+   border-left-color: transparent;
+   font-weight: 700;
+}
+
 /* The report list under the Reports section and the Setup wizard utility: rail
    actions, deliberately indented like nested destinations rather than tabs. */
 .report-links {
@@ -2548,7 +2621,7 @@ dialog.p-modal::backdrop {
 }
 
 .report-links .report-link,
-.nav-group>.nav-action {
+.nav-group__items>.nav-action {
    display: flex;
    align-items: center;
    width: 100%;
@@ -2564,13 +2637,13 @@ dialog.p-modal::backdrop {
    font-weight: 500;
 }
 
-.nav-group>.nav-action {
+.nav-group__items>.nav-action {
    padding-left: .7rem;
    margin-top: .15rem;
 }
 
 .report-links .report-link:hover,
-.nav-group>.nav-action:hover {
+.nav-group__items>.nav-action:hover {
    background: var(--row-alt);
 }
 
