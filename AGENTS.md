@@ -67,10 +67,10 @@ Renovate — the replacement for GitHub's Dependabot — runs centrally for the
 `tatuhq` organisation and opens one grouped PR of scheduled Cargo, npm, Docker
 base-image and action-pin updates when updates are available. See
 [`renovate.json`](renovate.json); security updates may arrive separately.
-Forgejo has no Dependabot: Renovate opens the pull requests and they are merged
-like any other, after the required checks pass. Review major bumps (and anything
-unclassified) against their release notes before merging; patch and minor bumps
-are otherwise routine.
+Forgejo has no Dependabot: Renovate opens the pull requests. Patch, minor, pin
+and digest updates automerge once the required branch-protection checks pass
+(`renovate.json` sets `platformAutomerge`); major bumps — and anything
+unclassified — still need review against their release notes before merging.
 
 ### Architecture invariants
 
