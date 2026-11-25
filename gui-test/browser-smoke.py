@@ -949,19 +949,28 @@ class Gate:
         )
         self.check("the shell was loaded as one ES module", len(info["modules"]) == 1
                    and info["modules"][0].endswith("/app.js"), f"modules={info['modules']}")
-        # The rail is four sections with Settings pinned last: the Setup wizard
-        # lives under Setup, and the Reports section lists its reports inline.
+        # The rail is four collapsible sections with Settings pinned last. Setup
+        # starts folded; its wizard is inside the folded content, not a tab.
         rail = json.loads(self.marionette.script(
             "return JSON.stringify({"
             " setup: document.getElementById('wizard-open').closest('.nav-group')"
             "   .querySelector('.nav-label').textContent.trim(),"
-            " wizardVisible: document.getElementById('wizard-open').checkVisibility(),"
+            " setupCollapsed: document.getElementById('nav-items-setup').hidden,"
+            " setupToggle: document.querySelector('[aria-controls=\"nav-items-setup\"]')"
+            "   .getAttribute('aria-expanded'),"
+            " reportsExpanded: document.getElementById('report-links').hidden === false,"
             " settingsVisible: document.getElementById('tab-settings').checkVisibility()"
             "});"
         ))
         self.check(
-            "the Setup wizard is a visible action under Setup",
-            rail["setup"] == "Setup" and rail["wizardVisible"] is True,
+            "Setup starts collapsed and still owns the wizard",
+            rail["setup"] == "Setup" and rail["setupCollapsed"] is True
+            and rail["setupToggle"] == "false",
+            f"rail={rail}",
+        )
+        self.check(
+            "Reports starts expanded",
+            rail["reportsExpanded"] is True,
             f"rail={rail}",
         )
         self.check(

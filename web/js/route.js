@@ -398,9 +398,67 @@ export function initResponsiveNavigation() {
   sync();
 }
 
+// ------------------------------------------------------- collapsible groups --
+//
+// Each rail section is a heading plus a toggle that folds its tabs away. The
+// heading of Reports is itself the `tab-reports` tab (it owns the shared
+// panel), so its chevron is the disclosure control; every other heading is a
+// label beside its chevron. Setup starts folded.
+
+function navGroupToggle(group) {
+  return group.querySelector('.nav-group__toggle');
+}
+
+function syncRovingTabStop() {
+  // A collapsed section can hide the selected tab. Keep exactly one visible
+  // tab stop so the rail still opens from Tab: the selected tab when it is
+  // shown, otherwise the first tab that is.
+  const tabs = Array.from(document.querySelectorAll('#tabs [role="tab"]'));
+  const visible = tabs.filter((t) => !t.hidden && !t.closest('[hidden]'));
+  const selected = tabs.find((t) => t.getAttribute('aria-selected') === 'true');
+  const stop = selected && visible.includes(selected) ? selected : visible[0];
+  for (const tab of tabs) tab.tabIndex = tab === stop ? 0 : -1;
+}
+
+function setNavGroupExpanded(group, expanded) {
+  const toggle = navGroupToggle(group);
+  if (!toggle) return;
+  const items = $(toggle.getAttribute('aria-controls'));
+  const label = toggle.dataset.label || '';
+  const action = `${expanded ? 'Collapse' : 'Expand'} ${label}`;
+  toggle.setAttribute('aria-expanded', String(expanded));
+  toggle.setAttribute('aria-label', action);
+  toggle.setAttribute('title', action);
+  const icon = toggle.querySelector('i');
+  if (icon) {
+    icon.classList.toggle('p-icon--chevron-up', expanded);
+    icon.classList.toggle('p-icon--chevron-down', !expanded);
+  }
+  if (items) items.hidden = !expanded;
+  syncRovingTabStop();
+}
+
+function expandNavGroupFor(tab) {
+  const group = tab.closest('[data-nav-group]');
+  if (group) setNavGroupExpanded(group, true);
+}
+
+function initNavGroups() {
+  for (const group of document.querySelectorAll('#tabs [data-nav-group]')) {
+    const toggle = navGroupToggle(group);
+    if (!toggle || toggle.dataset.wired === '1') continue;
+    toggle.dataset.wired = '1';
+    setNavGroupExpanded(group, toggle.getAttribute('aria-expanded') !== 'false');
+    toggle.addEventListener('click', () => {
+      setNavGroupExpanded(group, toggle.getAttribute('aria-expanded') === 'false');
+    });
+  }
+}
+
 export function initTabs() {
   initViewportHeight();
   initResponsiveNavigation();
+  initNavGroups();
   $('mobile-primary')?.addEventListener('click', () => {
     const target = $('mobile-primary').dataset.target;
     if (target) $(target)?.click();
@@ -430,7 +488,7 @@ export function initTabs() {
   // roving focus must skip it: otherwise arrow keys move the user's focus onto
   // something they cannot see (#258). Every tab still keeps its ARIA state.
   const reachable = (tablist) => Array.from(tablist.querySelectorAll('[role="tab"]'))
-    .filter((t) => !t.hidden && !t.closest('details:not([open])'));
+    .filter((t) => !t.hidden && !t.closest('details:not([open])') && !t.closest('[hidden]'));
   function activate(tab) {
     const tablist = tab.closest('[role="tablist"]');
     const siblings = Array.from(tablist.querySelectorAll('[role="tab"]'));
@@ -438,6 +496,7 @@ export function initTabs() {
     // (a deep link, or a keyboard jump onto it).
     const group = tab.closest('details');
     if (group) group.open = true;
+    expandNavGroupFor(tab);
     siblings.forEach((t) => {
       const on = t === tab;
       t.setAttribute('aria-selected', String(on));

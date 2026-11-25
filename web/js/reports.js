@@ -45,6 +45,7 @@ const seriesClass = (row, index) =>
 export const REPORTS = {
   'time-by-month': {
     label: 'Time by month',
+    icon: 'history',
     filters: [
       {
         id: 'group',
@@ -79,6 +80,7 @@ export const REPORTS = {
   },
   unbilled: {
     label: 'Unbilled time',
+    icon: 'credit-card',
     amountLabel: 'unbilled',
     filters: [
       {
@@ -413,9 +415,11 @@ export function initReports() {
     const link = el('button', {
       type: 'button',
       cls: 'nav-action report-link',
-      text: report.label,
       data: { report: key },
-    });
+    }, [
+      el('i', { cls: `p-icon--${report.icon || 'file'}`, attrs: { 'aria-hidden': 'true' } }),
+      el('span', { text: report.label }),
+    ]);
     link.addEventListener('click', () => {
       selectReport(key);
       // The Reports tab owns the panel and its refresh; clicking it here keeps

@@ -139,6 +139,26 @@ check('the setup wizard sits under Setup, not in a tools drawer',
     ?.querySelector('.nav-label')?.textContent.trim() === 'Setup'
   && window.document.getElementById('wizard-open').matches('[role="tab"]') === false);
 
+// Sections are collapsible; Setup starts folded so the rail leads with work.
+const setupToggle = window.document.querySelector('[aria-controls="nav-items-setup"]');
+const setupItems = byId('nav-items-setup');
+check('Setup starts collapsed',
+  setupItems.hidden === true && setupToggle.getAttribute('aria-expanded') === 'false');
+setupToggle.dispatchEvent(new window.Event('click', { bubbles: true }));
+check('the Setup heading expands its items',
+  setupItems.hidden === false && setupToggle.getAttribute('aria-expanded') === 'true');
+setupToggle.dispatchEvent(new window.Event('click', { bubbles: true }));
+check('the Setup heading collapses its items again',
+  setupItems.hidden === true && setupToggle.getAttribute('aria-expanded') === 'false');
+const reportsToggle = window.document.querySelector('[aria-controls="report-links"]');
+const reportLinks = byId('report-links');
+check('the Reports heading is collapsible and starts open',
+  reportsToggle.getAttribute('aria-expanded') === 'true' && reportLinks.hidden === false);
+reportsToggle.dispatchEvent(new window.Event('click', { bubbles: true }));
+check('the Reports heading folds the report list',
+  reportsToggle.getAttribute('aria-expanded') === 'false' && reportLinks.hidden === true);
+reportsToggle.dispatchEvent(new window.Event('click', { bubbles: true }));
+
 // #142: grouped rail + shortcuts.
 check('core navigation comes first, then Billing, Reports and Setup',
   [...window.document.querySelectorAll('#tabs [role="tab"]')]
@@ -158,6 +178,9 @@ check('Reports is a real section with its reports listed beneath it',
     ?.querySelector('.nav-label')?.textContent.trim() === 'Reports'
   && [...window.document.querySelectorAll('#report-links .report-link')]
     .map((b) => b.textContent).join(',') === 'Time by month,Unbilled time');
+check('each report entry carries an icon',
+  [...window.document.querySelectorAll('#report-links .report-link')]
+    .every((link) => !!link.querySelector('i[class*="p-icon--"]')));
 check('Expenses is a Billing destination, not a separate tool',
   window.document.getElementById('tab-expenses').closest('.nav-group')
     ?.querySelector('.nav-label')?.textContent.trim() === 'Billing'
