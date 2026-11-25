@@ -71,7 +71,7 @@ reference data; any signed-in user can read them.
 | Invoices | `/invoices` |
 | Expenses | `/expenses` |
 | Approvals | `/approvals` |
-| Reports | `/reports` |
+| Reports | `/reports` (time by month), `/reports/unbilled` |
 | Users | `/settings/users` |
 | Company identity | `/settings/company` |
 | Invoice template | `/settings/invoice-template` |

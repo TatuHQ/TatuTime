@@ -41,12 +41,34 @@ const fixture = (overrides = {}) => ({
 function setup() {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/reports' });
   const stub = `
-window.rp = { api, initReports, runReport, REPORTS };
+window.rp = { api, initReports, runReport, selectReport, REPORTS };
 `;
   dom.window.eval(`${app}\n${stub}`);
   dom.window.rp.initReports();
   return { dom, document: dom.window.document, rp: dom.window.rp };
 }
+
+const unbilledFixture = (overrides = {}) => ({
+  group: 'project',
+  from: '2026-10-01',
+  to: '2026-11-30',
+  rows: [
+    {
+      key: 'c1:P1|EUR', label: 'TatuTime / P1', currency: 'EUR',
+      hours: 2, amount_minor: 12000, entries: 1,
+    },
+    {
+      key: 'c2:G1|USD', label: 'Globex / G1', currency: 'USD',
+      hours: 1, amount_minor: 9000, entries: 1,
+    },
+  ],
+  total_hours: 3,
+  totals: [
+    { currency: 'EUR', amount_minor: 12000 },
+    { currency: 'USD', amount_minor: 9000 },
+  ],
+  ...overrides,
+});
 
 async function submit(document, values = {}) {
   document.getElementById('report-from').value = values.from || '2026-10-01';
@@ -62,10 +84,12 @@ test('the monthly report renders a stacked chart above the exact table', async (
   rp.api.get = async (path) => { requested.push(path); return fixture(); };
 
   assert.deepEqual(
-    [...document.querySelectorAll('#report-kind option')].map((o) => o.textContent),
-    ['Time by month'],
-    'the picker comes from the report registry',
+    [...document.querySelectorAll('#report-links .report-link')].map((b) => b.textContent),
+    ['Time by month', 'Unbilled time'],
+    'the rail report list comes from the report registry',
   );
+  assert.equal(document.querySelector('#report-links .report-link').getAttribute('aria-current'),
+    'page', 'the first report is selected by default');
   assert.deepEqual(
     [...document.querySelectorAll('#report-filter-group option')].map((o) => o.textContent),
     ['Customer', 'Project', 'Task'],
@@ -133,6 +157,52 @@ test('an empty period keeps the table hidden and says so', async () => {
   dom.window.close();
 });
 
+test('the unbilled report lists hours and billable amount per currency', async () => {
+  const { dom, document, rp } = setup();
+  const requested = [];
+  rp.api.get = async (path) => { requested.push(path); return unbilledFixture(); };
+
+  rp.selectReport('unbilled');
+  document.getElementById('report-from').value = '2026-10-01';
+  document.getElementById('report-to').value = '2026-11-30';
+  document.getElementById('report-filter-group').value = 'project';
+  await rp.runReport();
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 2, {
+    message: 'the unbilled table to render',
+  });
+
+  const call = requested.find((path) => path.startsWith('/reports/unbilled?'));
+  assert.match(call, /group=project/, 'the grouping reaches the query');
+  assert.equal(document.getElementById('report-chart-section').hidden, true,
+    'the unbilled report leads with the exact table, not the monthly chart');
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-table-head th')].map((th) => th.textContent),
+    ['Group', 'Currency', 'Hours', 'Billable amount'],
+  );
+  const body = document.querySelector('#report-table tbody');
+  assert.equal(body.rows[0].cells[0].textContent, 'TatuTime / P1');
+  assert.equal(body.rows[0].cells[1].textContent, 'EUR');
+  assert.equal(body.rows[0].cells[2].textContent, '2.00');
+  assert.equal(body.rows[0].cells[3].textContent, '120.00');
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-table tfoot td')].map((td) => td.textContent),
+    ['', '3.00', 'EUR 120.00 \u00b7 USD 90.00'],
+    'the footer keeps each currency separate',
+  );
+  assert.equal(document.getElementById('report-total').textContent,
+    '3.00 h unbilled \u00b7 EUR 120.00 \u00b7 USD 90.00');
+  assert.equal(document.getElementById('report-empty').hidden, true);
+
+  // Returning to the monthly report restores its chart section.
+  rp.api.get = async () => fixture();
+  rp.selectReport('time-by-month');
+  await rp.runReport();
+  await waitFor(() => document.getElementById('report-chart-section').hidden === false, {
+    message: 'the monthly chart section to return',
+  });
+  dom.window.close();
+});
+
 test('more than eight groups collapse into Other on the chart, never in the table', async () => {
   const { dom, document, rp } = setup();
   const rows = Array.from({ length: 10 }, (_, i) => ({
@@ -168,14 +238,19 @@ test('a report is a registry entry: the shell renders a new one without code cha
   };
   rp.initReports();
   assert.deepEqual(
-    [...document.querySelectorAll('#report-kind option')].map((o) => o.textContent),
-    ['Time by month', 'Dummy report'],
+    [...document.querySelectorAll('#report-links .report-link')].map((b) => b.textContent),
+    ['Time by month', 'Unbilled time', 'Dummy report'],
   );
   document.getElementById('report-from').value = '2026-10-01';
   document.getElementById('report-to').value = '2026-11-30';
-  document.getElementById('report-kind').value = 'dummy';
-  document.getElementById('report-kind')
-    .dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  rp.selectReport('dummy');
+  assert.equal(
+    [...document.querySelectorAll('#report-links .report-link')]
+      .find((b) => b.textContent === 'Dummy report').getAttribute('aria-current'),
+    'page',
+    'selecting a report marks its rail entry',
+  );
+  await rp.runReport();
   await waitFor(() => document.getElementById('report-chart-title').textContent === 'Dummy loaded', {
     message: 'the registry report to load and render',
   });

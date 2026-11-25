@@ -10,10 +10,10 @@
 //   render   (data, range, values) -> chart + table
 //   csv      optional (range, values) -> export URL for the shared link
 //
-// The range (From/To) and the picker belong to the shell; a report owns only
-// what is genuinely different about it.
+// The range (From/To) and the rail's report list belong to the shell; a report
+// owns only what is genuinely different about it.
 import { API_BASE, api } from './api.js';
-import { $, announce, el, panelRefresh } from './dom.js';
+import { $, announce, el, formatMoney, panelRefresh } from './dom.js';
 import { MONTH_NAMES } from './timesheet.js';
 
 const SERIES_LIMIT = 8;
@@ -77,6 +77,27 @@ export const REPORTS = {
     },
     render: renderTimeByMonth,
   },
+  unbilled: {
+    label: 'Unbilled time',
+    amountLabel: 'unbilled',
+    filters: [
+      {
+        id: 'group',
+        label: 'Group by',
+        value: 'customer',
+        options: [
+          { value: 'customer', text: 'Customer' },
+          { value: 'project', text: 'Project' },
+          { value: 'task', text: 'Task' },
+        ],
+      },
+    ],
+    async load({ from, to }, values) {
+      const params = new URLSearchParams({ from, to, group: values.group });
+      return api.get(`/reports/unbilled?${params.toString()}`);
+    },
+    render: renderUnbilled,
+  },
 };
 
 // --------------------------------------------------------------- filter row --
@@ -111,8 +132,32 @@ function filterValues(report) {
   return values;
 }
 
+// The selected report is this module's own state: the Reports section tab is
+// static, while the report list beneath it in the rail is built from REPORTS
+// and the URL (`/reports/<key>`) resolves back through selectReport().
+let activeKey = null;
+
+export function activeReportKey() {
+  return REPORTS[activeKey] ? activeKey : Object.keys(REPORTS)[0];
+}
+
 function activeReport() {
-  return REPORTS[$('report-kind').value] || REPORTS[Object.keys(REPORTS)[0]];
+  return REPORTS[activeReportKey()];
+}
+
+/// Select a report by registry key. Unknown keys fall back to the first report
+/// so a stale bookmark never leaves the section blank. Selecting renders that
+/// report's controls; running is the caller's job (`refreshPanel` on the
+/// Reports tab, or a report link's click).
+export function selectReport(key) {
+  const known = !!REPORTS[key];
+  activeKey = known ? key : Object.keys(REPORTS)[0];
+  for (const link of document.querySelectorAll('#report-links .report-link')) {
+    if (link.dataset.report === activeKey) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  renderFilters(activeReport());
+  return known;
 }
 
 function range() {
@@ -234,6 +279,9 @@ function renderTable(data) {
 }
 
 function renderTimeByMonth(data, _range, values) {
+  $('report-chart-section').hidden = false;
+  $('report-table-title').textContent = 'Monthly detail';
+  $('report-table').querySelector('caption').textContent = 'Hours by month';
   const chart = $('report-chart');
   chart.textContent = '';
   $('report-legend').replaceChildren();
@@ -262,6 +310,70 @@ function renderTimeByMonth(data, _range, values) {
   $('report-chart-note').textContent = notes.join(' ');
 }
 
+// ------------------------------------------------------------ unbilled time --
+
+/// Money totals arrive per currency (#186), so they are rendered as one
+/// `CUR amount` fragment each and never summed across currencies.
+function moneyTotals(totals) {
+  return (totals || [])
+    .map((total) => `${total.currency} ${formatMoney(total.amount_minor)}`)
+    .join(' \u00b7 ');
+}
+
+function renderUnbilledTable(data) {
+  const table = $('report-table');
+  const head = $('report-table-head');
+  const body = table.querySelector('tbody');
+  const foot = table.querySelector('tfoot');
+  head.replaceChildren();
+  body.replaceChildren();
+  foot.replaceChildren();
+  for (const [label, cls] of [['Group', ''], ['Currency', 'num'], ['Hours', 'num'], ['Billable amount', 'num']]) {
+    head.appendChild(el('th', { cls, attrs: { scope: 'col' }, text: label }));
+  }
+
+  for (const row of data.rows) {
+    body.appendChild(el('tr', {}, [
+      el('th', { attrs: { scope: 'row' }, text: row.label }),
+      el('td', { cls: 'num', text: row.currency }),
+      el('td', { cls: 'num', text: hours(row.hours) }),
+      el('td', { cls: 'num', text: formatMoney(row.amount_minor) }),
+    ]));
+  }
+
+  foot.appendChild(el('tr', {}, [
+    el('th', { attrs: { scope: 'row' }, text: 'Total' }),
+    el('td', {}),
+    el('td', { cls: 'num', text: hours(data.total_hours) }),
+    el('td', { cls: 'num', text: moneyTotals(data.totals) || '\u2014' }),
+  ]));
+
+  const empty = $('report-empty');
+  empty.hidden = data.rows.length !== 0;
+  empty.textContent = 'No unbilled time in this period for this grouping.';
+  table.hidden = data.rows.length === 0;
+}
+
+function renderUnbilled(data, _range, values) {
+  // Billable amount is the point of this report, so the table leads: the
+  // monthly chart's single-series shape would say less than the exact rows.
+  $('report-chart-section').hidden = true;
+  $('report-chart-title').textContent = `Unbilled time by ${groupLabel(data.group).toLowerCase()}`;
+  $('report-chart-subtitle').textContent = `${data.from} to ${data.to}`;
+  $('report-chart-note').textContent = '';
+  $('report-table-title').textContent = 'Unbilled detail';
+  $('report-table').querySelector('caption').textContent = 'Unbilled time';
+  const amounts = moneyTotals(data.totals);
+  $('report-total').textContent = amounts
+    ? `${hours(data.total_hours)} h unbilled \u00b7 ${amounts}`
+    : `${hours(data.total_hours)} h unbilled`;
+  renderUnbilledTable(data);
+  if (data.rows.length === 0) {
+    $('report-chart').textContent = '';
+    $('report-legend').replaceChildren();
+  }
+}
+
 // --------------------------------------------------------------- the runner --
 
 export async function runReport(evt) {
@@ -285,23 +397,38 @@ async function runReportBody() {
   const data = await report.load(bounds, values);
   report.render(data, bounds, values);
   const count = data.rows?.length ?? 0;
-  announce(`${report.label}: ${count} row${count === 1 ? '' : 's'}, ${hours(data.total_hours)} hours.`);
+  const amounts = moneyTotals(data.totals);
+  const extra = amounts ? `, ${amounts} ${report.amountLabel || 'total'}` : '';
+  announce(`${report.label}: ${count} row${count === 1 ? '' : 's'}, ${hours(data.total_hours)} hours${extra}.`);
 }
 
-/// Build the picker and the active report's fields, and wire the shared form.
-/// Called once from boot after the shell exists; the picker itself is static in
-/// `index.html`, so the registry is the only list to extend.
+/// Build the report list under the Reports section in the rail and wire the
+/// shared form. Every entry in REPORTS becomes one nested nav action; clicking
+/// it selects the report and opens the Reports tab, which refreshes through
+/// `runReport`. Called once from boot before the router resolves a deep link.
 export function initReports() {
-  const picker = $('report-kind');
-  picker.replaceChildren();
-  for (const id of Object.keys(REPORTS)) {
-    picker.appendChild(el('option', { value: id, text: REPORTS[id].label }));
+  const host = $('report-links');
+  host.replaceChildren();
+  for (const [key, report] of Object.entries(REPORTS)) {
+    const link = el('button', {
+      type: 'button',
+      cls: 'nav-action report-link',
+      text: report.label,
+      data: { report: key },
+    });
+    link.addEventListener('click', () => {
+      selectReport(key);
+      // The Reports tab owns the panel and its refresh; clicking it here keeps
+      // the rail selection, page title and URL in step with the report.
+      $('tab-reports').click();
+    });
+    host.appendChild(link);
   }
-  const sync = () => {
-    renderFilters(activeReport());
-    runReport().catch(() => { });
-  };
-  picker.addEventListener('change', sync);
-  $('report-form').addEventListener('submit', runReport);
-  renderFilters(activeReport());
+  if (!REPORTS[activeKey]) activeKey = Object.keys(REPORTS)[0];
+  selectReport(activeKey);
+  const form = $('report-form');
+  if (form.dataset.wired !== '1') {
+    form.addEventListener('submit', runReport);
+    form.dataset.wired = '1';
+  }
 }

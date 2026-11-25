@@ -77,18 +77,27 @@ or `openapi.json`.
 
 ## Adding a report
 
-The Reports view is a list of report definitions in
+The Reports section is a list of report definitions in
 [`web/js/reports.js`](../web/js/reports.js). Each entry supplies a `label`, the
 extra filter controls it needs, a `load(range, values)` that calls one API
 endpoint, and a `render(data)` that draws its graph and table. The shell owns the
-report picker, the shared From/To range, the CSV link and the stale-data banner,
-so a new report is a registry entry (plus an endpoint and its `openapi.json`
-schema) rather than a new page.
+shared From/To range, the CSV link and the stale-data banner, while `initReports`
+builds the report list beneath the Reports section in the rail from the registry
+and the router maps `/reports/<key>` back to it. A new report is therefore a
+registry entry, a route (`web/js/route.js` + `SPA_ROUTES` in `src/lib.rs`), an
+endpoint and its `openapi.json` schema — never a new page.
 
 The monthly time report's endpoint is
 `GET /api/reports/monthly?from=…&to=…&group=customer|project|task`; its
 aggregation lives in `report::summarise_months` as a pure function over loaded
 documents.
+
+The unbilled report's endpoint is
+`GET /api/reports/unbilled?from=…&to=…&group=customer|project|task`. It selects
+billable entries that no non-draft invoice claims (`domain::already_invoiced`)
+and resolves each amount through the same rate precedence invoice generation
+uses, grouping money per currency. Its aggregation is
+`report::summarise_unbilled`.
 
 ## Repository layout
 

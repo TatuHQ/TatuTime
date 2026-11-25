@@ -50,6 +50,104 @@ async fn report_groups_by_project_with_effective_rate() {
 }
 
 #[tokio::test]
+async fn unbilled_report_carries_amounts_and_stops_at_issue() {
+    let (app, _d) = app().await;
+    let c = new_customer(&app, "TatuTime", "EUR", 5000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "STD", json!({"rate_minor": 6000})).await;
+    new_project(&app, cid, "PREM", json!({"rate_minor": 12000})).await;
+
+    // 2h @ 60.00 and 1h @ 120.00 are billable; 3h non-billable is not.
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(entry_body(cid, "STD", json!(2), "2026-10-02")),
+    )
+    .await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(entry_body(cid, "PREM", json!(1), "2026-10-03")),
+    )
+    .await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(json!({"date":"2026-10-04","customer_id":cid,"project_code":"STD","hours":3,"billable":false})),
+    )
+    .await;
+
+    let path = "/api/reports/unbilled?from=2026-10-01&to=2026-10-07&group=project";
+    let (status, report) = json_req(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(report["group"], "project");
+    assert_eq!(
+        report["total_hours"], 3.0,
+        "non-billable time is not unbilled"
+    );
+    let rows = report["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let std = rows
+        .iter()
+        .find(|r| r["label"].as_str().unwrap().ends_with("STD"))
+        .unwrap();
+    let prem = rows
+        .iter()
+        .find(|r| r["label"].as_str().unwrap().ends_with("PREM"))
+        .unwrap();
+    assert_eq!(std["amount_minor"], 12000, "2h * 60.00 = 120.00");
+    assert_eq!(prem["amount_minor"], 12000, "1h * 120.00 = 120.00");
+    assert_eq!(std["currency"], "EUR");
+    assert_eq!(report["totals"][0]["currency"], "EUR");
+    assert_eq!(report["totals"][0]["amount_minor"], 24000);
+
+    // A draft stays billable: unbilled is unchanged until the invoice is issued.
+    let (_, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":cid,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+    let (_, still) = json_req(&app, "GET", path, None).await;
+    assert_eq!(
+        still["total_hours"], 3.0,
+        "a draft invoice does not claim time yet"
+    );
+    assert_eq!(still["totals"][0]["amount_minor"], 24000);
+
+    let iid = inv["id"].as_str().unwrap();
+    let (issued, body) = json_req(&app, "POST", &format!("/api/invoices/{iid}/issue"), None).await;
+    assert_eq!(issued, StatusCode::OK, "{body}");
+
+    let (status, empty) = json_req(&app, "GET", path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        empty["total_hours"], 0.0,
+        "issued time is no longer unbilled"
+    );
+    assert_eq!(empty["rows"].as_array().unwrap().len(), 0);
+    assert_eq!(empty["totals"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn unbilled_report_rejects_an_unknown_grouping() {
+    let (app, _d) = app().await;
+    let (status, body) = json_req(
+        &app,
+        "GET",
+        "/api/reports/unbilled?from=2026-10-01&to=2026-10-07&group=person",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "bad_request");
+}
+
+#[tokio::test]
 async fn csv_export_quotes_and_escapes_note() {
     let (app, _d) = app().await;
     let c = new_customer(&app, "TatuTime, Inc.", "EUR", 6000).await;

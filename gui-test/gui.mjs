@@ -132,34 +132,32 @@ check('wizard auto-opens as a modal on first login with no customers', wzOpen())
 check('wizard starts on the welcome step', !window.document.getElementById('wz-step-0').hidden);
 window.document.getElementById('wz-later').dispatchEvent(new window.Event('click', { bubbles: true }));
 check('"Cancel" dismisses the wizard cleanly', !wzOpen());
-// The setup wizard is a utility action after core and secondary navigation.
-// #191 moved the utility action out of the tablist (ARIA required-owned-
-// children); #125's invariant is that the wizard stays the LAST sidebar
-// action, sitting between the tablist and the colour-mode switch.
-const moreTools = window.document.getElementById('more-tools');
-check('the rail folds its tools into a disclosure, collapsed by default',
-  moreTools.open === false && moreTools.contains(window.document.getElementById('wizard-open'))
-  && moreTools.querySelector('summary').textContent.trim() === 'More tools');
+// The setup wizard is a utility action inside the Setup section it bootstraps
+// (#191: a utility action, never a tab).
+check('the setup wizard sits under Setup, not in a tools drawer',
+  window.document.getElementById('wizard-open').closest('.nav-group')
+    ?.querySelector('.nav-label')?.textContent.trim() === 'Setup'
+  && window.document.getElementById('wizard-open').matches('[role="tab"]') === false);
 
 // #142: grouped rail + shortcuts.
-check('core MVP navigation comes first, Setup split into three (#142/#182)',
-  [...window.document.querySelectorAll('#tabs [role="tab"]')].slice(0, 5).map((t) => t.id).join(',') ===
-  'tab-timesheet,tab-customers,tab-projects,tab-tasks,tab-invoices');
-// #16 is still hidden (the approval process is not implemented), but Reports
-// is a real tool now: the monthly report lives behind it.
+check('core navigation comes first, then Billing, Reports and Setup',
+  [...window.document.querySelectorAll('#tabs [role="tab"]')]
+    .filter((t) => !t.hidden).map((t) => t.id).join(',') ===
+  'tab-timesheet,tab-invoices,tab-expenses,tab-reports,tab-customers,tab-projects,tab-tasks,tab-settings');
+check('the rail names its four sections',
+  [...window.document.querySelectorAll('#tabs .nav-label')].map((n) => n.textContent.trim()).join(',') ===
+  'Track time,Billing,Reports,Setup');
 const railTabs = [...window.document.querySelectorAll('#tabs [role="tab"]')]
   .filter((t) => !t.hidden).map((t) => t.id);
-check('implemented secondary tools are grouped after the MVP destinations',
-  railTabs.slice(5).join(',') === 'tab-expenses,tab-reports,tab-settings' // after MVP + Setup tabs (#182)
-  && [...window.document.querySelectorAll('#tabs .nav-label')].map((n) => n.textContent).join(',') ===
-  'Track time,Setup,Billing,More tools');
 check('the Approvals rail entry is hidden until its process exists (#16)',
   window.document.getElementById('tab-submissions').hidden === true
   && !railTabs.includes('tab-submissions'));
-check('Reports is a visible tool in the More tools disclosure',
+check('Reports is a real section with its reports listed beneath it',
   window.document.getElementById('tab-reports').hidden === false
-  && window.document.getElementById('tab-reports').closest('details')?.id === 'more-tools'
-  && railTabs.includes('tab-reports'));
+  && window.document.getElementById('tab-reports').closest('.nav-group')
+    ?.querySelector('.nav-label')?.textContent.trim() === 'Reports'
+  && [...window.document.querySelectorAll('#report-links .report-link')]
+    .map((b) => b.textContent).join(',') === 'Time by month,Unbilled time');
 check('Expenses is a Billing destination, not a separate tool',
   window.document.getElementById('tab-expenses').closest('.nav-group')
     ?.querySelector('.nav-label')?.textContent.trim() === 'Billing'
@@ -169,12 +167,10 @@ check('Settings is pinned last, at the rail bottom, above the account block',
     ?.classList.contains('nav-bottom')
   && railTabs[railTabs.length - 1] === 'tab-settings'
   && window.document.getElementById('tab-settings').closest('details') === null);
-// Activating a destination inside the disclosure opens it: the rail always shows
-// where you are, whatever route brought you there.
-window.document.getElementById('tab-reports').dispatchEvent(new window.Event('click', { bubbles: true }));
-check('activating a tool opens its disclosure',
-  byId('more-tools').open === true
-  && window.document.getElementById('tab-reports').getAttribute('aria-selected') === 'true');
+window.document.getElementById('report-links').querySelector('.report-link')
+  .dispatchEvent(new window.Event('click', { bubbles: true }));
+check('a report entry selects the Reports tab',
+  window.document.getElementById('tab-reports').getAttribute('aria-selected') === 'true');
 window.document.getElementById('tab-timesheet').dispatchEvent(new window.Event('click', { bubbles: true }));
 check('redundant Invoice and Timer shortcut buttons are absent',
   !window.document.getElementById('shortcut-invoices') && !window.document.getElementById('shortcut-timer'));

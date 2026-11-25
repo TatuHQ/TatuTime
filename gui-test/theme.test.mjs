@@ -21,18 +21,28 @@ test('switch is below the rail and outside its tablist', () => {
   const { dom } = setup();
   const control = dom.window.document.getElementById('theme-switch');
   // #191: nothing inside role="tablist" may be announced as a tab candidate.
-  // The rail now groups its tools in a disclosure, so the utility action and the
-  // summary live inside `details` — disclosure content, not tab candidates — and
-  // every other control in the tablist is a tab.
+  // The wizard is a utility action under Setup and the report list is a labelled
+  // group of buttons, never tabs; every other control in the tablist is a tab.
   assert.ok(
     dom.window.document.getElementById('wizard-open').compareDocumentPosition(control)
       & dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
     'the colour switch comes after the rail, wizard included',
   );
-  assert.equal(dom.window.document.getElementById('wizard-open').closest('details').id, 'more-tools',
-    'the wizard groups with the tools');
-  assert.equal(dom.window.document.querySelector('#tabs button:not([role="tab"]):not(#more-tools button)'), null,
-    'every button in the tablist outside the disclosure is a tab');
+  assert.equal(
+    dom.window.document.getElementById('wizard-open').closest('.nav-group')
+      ?.querySelector('.nav-label')?.textContent.trim(),
+    'Setup',
+    'the wizard sits under Setup',
+  );
+  assert.equal(dom.window.document.querySelector('#report-links').getAttribute('role'), 'group',
+    'the report list is a labelled button group, not a tablist');
+  assert.equal(
+    dom.window.document.querySelector(
+      '#tabs button:not([role="tab"]):not(#wizard-open):not(#report-links button)',
+    ),
+    null,
+    'every other button in the tablist is a tab',
+  );
   assert.equal(control.closest('[role="tablist"]'), null);
   dom.window.close();
 });

@@ -88,6 +88,33 @@
             <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-timesheet"
                 aria-controls="panel-timesheet" aria-selected="true"><i class="p-icon--history"
                   aria-hidden="true"></i>Timesheets</button></div>
+            <!-- Approvals (#16) is hidden for now: the approval process is not
+                 implemented. The rail entry keeps its markup so the tab and its
+                 panel return with one attribute, and `applyRoute` refuses the
+                 hidden tab — /approvals falls back to the default view. -->
+            <div class="p-tabs__item" hidden><button class="p-tabs__link" role="tab" id="tab-submissions"
+                aria-controls="panel-submissions" aria-selected="false" tabindex="-1" hidden><i class="p-icon--success"
+                  aria-hidden="true"></i>Approvals</button></div>
+          </div>
+          <div class="nav-group" role="presentation">
+            <span class="nav-label">Billing</span>
+            <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-invoices"
+                aria-controls="panel-invoices" aria-selected="false" tabindex="-1"><i class="p-icon--credit-card"
+                  aria-hidden="true"></i>Invoices</button></div>
+            <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-expenses"
+                aria-controls="panel-expenses" aria-selected="false" tabindex="-1"><i class="p-icon--gift"
+                  aria-hidden="true"></i>Expenses</button></div>
+          </div>
+          <!-- Reports is a section in its own right: the Reports tab owns the
+                 shared panel, and `web/js/reports.js` fills the report list
+                 under it from the registry, so a new report is one registry
+                 entry (plus its API endpoint), never a new tab. -->
+          <div class="nav-group" role="presentation">
+            <span class="nav-label">Reports</span>
+            <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-reports"
+                aria-controls="panel-reports" aria-selected="false" tabindex="-1"><i class="p-icon--history"
+                  aria-hidden="true"></i>Reports</button></div>
+            <div id="report-links" class="report-links" role="group" aria-label="Reports"></div>
           </div>
           <div class="nav-group" role="presentation">
             <span class="nav-label">Setup</span>
@@ -99,40 +126,12 @@
                   aria-hidden="true"></i>Projects</button></div>
             <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-tasks" aria-controls="panel-tasks"
                 aria-selected="false" tabindex="-1"><i class="p-icon--copy" aria-hidden="true"></i>Tasks</button></div>
-          </div>
-          <div class="nav-group" role="presentation">
-            <span class="nav-label">Billing</span>
-            <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-invoices"
-                aria-controls="panel-invoices" aria-selected="false" tabindex="-1"><i class="p-icon--credit-card"
-                  aria-hidden="true"></i>Invoices</button></div>
-            <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-expenses"
-                aria-controls="panel-expenses" aria-selected="false" tabindex="-1"><i class="p-icon--gift"
-                  aria-hidden="true"></i>Expenses</button></div>
-          </div>
-          <!-- More tools is a disclosure, collapsed by default: the secondary
-                 destinations stay one click away without holding rail space.
-                 The tabs inside stay `#tabs` tabs — the ARIA tab pattern needs
-                 the one tablist, and `initTabs` opens the disclosure whenever
-                 one of them is activated, so the rail always shows where you are. -->
-          <details class="more-tools-group" id="more-tools">
-            <summary class="nav-label">More tools</summary>
-            <!-- Reports is a tool like the others: the shared monthly time
-                   report lives here, and more reports are added through the
-                   registry in web/js/reports.js rather than new rail entries. -->
-            <div class="p-tabs__item"><button class="p-tabs__link" role="tab" id="tab-reports"
-                aria-controls="panel-reports" aria-selected="false" tabindex="-1"><i class="p-icon--history"
-                  aria-hidden="true"></i>Reports</button></div>
-            <!-- Approvals (#16) is hidden for now: the approval process is not
-                 implemented. The rail entry keeps its markup so the tab and its
-                 panel return with one attribute, and `applyRoute` refuses the
-                 hidden tab — /approvals falls back to the default view. -->
-            <div class="p-tabs__item" hidden><button class="p-tabs__link" role="tab" id="tab-submissions"
-                aria-controls="panel-submissions" aria-selected="false" tabindex="-1" hidden><i class="p-icon--success"
-                  aria-hidden="true"></i>Approvals</button></div>
+            <!-- #191: the wizard is a utility action, not a tab. It sits under
+                 Setup, in the section whose first customer/project it creates. -->
             <button type="button" id="wizard-open" class="nav-action"
               title="Setup wizard — add your first customer and project" aria-haspopup="dialog"><i
                 class="p-icon--settings" aria-hidden="true"></i>Setup wizard</button>
-          </details>
+          </div>
           <!-- Settings is a destination like the others, so it stays in the
                  tablist — pinned to the bottom of the rail, above the account
                  block, rather than sitting among the tools. -->
@@ -586,10 +585,6 @@
             <div class="p-card__header">
               <form id="report-form" class="filter-row report-filter-row">
                 <div class="filter-field">
-                  <label for="report-kind">Report</label>
-                  <select id="report-kind"></select>
-                </div>
-                <div class="filter-field">
                   <label for="report-from">From</label>
                   <input type="date" id="report-from" required>
                 </div>
@@ -604,7 +599,7 @@
             </div>
           </div>
           <!-- Graphs lead the view; the exact monthly matrix follows below. -->
-          <section class="report-section" aria-labelledby="report-chart-title">
+          <section id="report-chart-section" class="report-section" aria-labelledby="report-chart-title">
             <div class="p-card">
               <div class="p-card__header report-card-head">
                 <h2 id="report-chart-title">Hours by month</h2>

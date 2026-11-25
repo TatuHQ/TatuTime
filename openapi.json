@@ -1055,6 +1055,102 @@
         },
         "additionalProperties": false
       },
+      "UnbilledReportRow": {
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "currency",
+          "hours",
+          "amount_minor",
+          "entries"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "hours": {
+            "type": "number"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "entries": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnbilledTotal": {
+        "type": "object",
+        "required": [
+          "currency",
+          "amount_minor"
+        ],
+        "properties": {
+          "currency": {
+            "$ref": "#/components/schemas/Currency"
+          },
+          "amount_minor": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "UnbilledReport": {
+        "type": "object",
+        "required": [
+          "group",
+          "from",
+          "to",
+          "rows",
+          "total_hours",
+          "totals"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "project",
+              "task"
+            ]
+          },
+          "from": {
+            "type": "string",
+            "format": "date"
+          },
+          "to": {
+            "type": "string",
+            "format": "date"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnbilledReportRow"
+            }
+          },
+          "total_hours": {
+            "type": "number"
+          },
+          "totals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnbilledTotal"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "PublicUser": {
         "type": "object",
         "required": [
@@ -5682,6 +5778,56 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MonthlyReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/api/reports/unbilled": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/FromParam"
+        },
+        {
+          "$ref": "#/components/parameters/ToParam"
+        },
+        {
+          "name": "group",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "string",
+            "enum": [
+              "customer",
+              "project",
+              "task"
+            ],
+            "default": "customer"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "unbilled_report",
+        "tags": [
+          "reports"
+        ],
+        "summary": "Billable time not yet invoiced, grouped by customer, project or task",
+        "description": "Billable entries in the range that no non-draft invoice has claimed, with the amount billable at today's resolved rate (import provenance wins; rate precedence person, then project, then customer). Money is partitioned per currency: one row per group and currency. A draft invoice stays billable until issued. Private-per-user: a member sees only their own entries.",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "200": {
+            "description": "Unbilled rows plus per-currency totals.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnbilledReport"
                 }
               }
             }

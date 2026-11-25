@@ -304,6 +304,50 @@ fn task_label(task: Option<&crate::domain::Task>, code: &str) -> String {
     }
 }
 
+/// The stable key and human label of one hierarchy grouping. Kept in one place
+/// so the monthly and unbilled reports name a customer/project/task identically.
+fn group_identity(
+    entry: &Entry,
+    customer: &Customer,
+    project: Option<&crate::domain::Project>,
+    task: Option<&crate::domain::Task>,
+    kind: MonthlyGroup,
+) -> (String, String) {
+    let project_code = entry.project_code.0.as_str();
+    match kind {
+        MonthlyGroup::Customer => (customer.id.to_string(), customer.name.clone()),
+        MonthlyGroup::Project => {
+            let base = format!("{} / {project_code}", customer.name);
+            let label = match project {
+                Some(project)
+                    if !project.name.trim().is_empty() && project.name != project_code =>
+                {
+                    format!("{base} ({})", project.name)
+                }
+                _ => base,
+            };
+            (format!("{}:{project_code}", customer.id), label)
+        }
+        MonthlyGroup::Task => match &entry.task_code {
+            Some(task_code) => {
+                let code = task_code.0.as_str();
+                (
+                    format!("{}:{project_code}:{code}", customer.id),
+                    format!(
+                        "{} / {project_code} / {}",
+                        customer.name,
+                        task_label(task, code)
+                    ),
+                )
+            }
+            None => (
+                format!("{}:{project_code}:(no task)", customer.id),
+                format!("{} / {project_code} / (no task)", customer.name),
+            ),
+        },
+    }
+}
+
 /// Hours per month, grouped by customer, project or task. The totals are
 /// accumulated as integer hundredths, so no float error can creep into a cell
 /// before it is formatted for JSON.
@@ -360,41 +404,12 @@ pub fn summarise_months(
         let project = project_by_key
             .get(&(entry.customer_id, project_code))
             .copied();
-        let (key, label) = match kind {
-            MonthlyGroup::Customer => (customer.id.to_string(), customer.name.clone()),
-            MonthlyGroup::Project => {
-                let base = format!("{} / {project_code}", customer.name);
-                let label = match project {
-                    Some(project)
-                        if !project.name.trim().is_empty() && project.name != project_code =>
-                    {
-                        format!("{base} ({})", project.name)
-                    }
-                    _ => base,
-                };
-                (format!("{}:{project_code}", customer.id), label)
-            }
-            MonthlyGroup::Task => match &entry.task_code {
-                Some(task_code) => {
-                    let code = task_code.0.as_str();
-                    let task = task_by_key
-                        .get(&(entry.customer_id, project_code, code))
-                        .copied();
-                    (
-                        format!("{}:{project_code}:{code}", customer.id),
-                        format!(
-                            "{} / {project_code} / {}",
-                            customer.name,
-                            task_label(task, code)
-                        ),
-                    )
-                }
-                None => (
-                    format!("{}:{project_code}:(no task)", customer.id),
-                    format!("{} / {project_code} / (no task)", customer.name),
-                ),
-            },
-        };
+        let task = entry.task_code.as_ref().and_then(|task_code| {
+            task_by_key
+                .get(&(entry.customer_id, project_code, task_code.0.as_str()))
+                .copied()
+        });
+        let (key, label) = group_identity(entry, customer, project, task, kind);
         let row = acc.entry(key).or_insert_with(|| MonthAcc {
             label,
             hundredths: 0,
@@ -462,6 +477,172 @@ mod monthly_tests {
         let from = CivilDate::new(2026, 10, 20).unwrap();
         let to = CivilDate::new(2026, 10, 21).unwrap();
         assert_eq!(months_in_range(from, to), vec!["2026-10"]);
+    }
+}
+
+// ------------------------------------------------------------ unbilled time --
+
+/// Reference data for the unbilled report. Entries already committed to a
+/// **non-draft** invoice (`domain::already_invoiced`) are excluded: a draft
+/// stays billable until issued, exactly as invoice generation treats it.
+pub struct UnbilledContext<'a> {
+    pub customers: &'a [Customer],
+    pub projects: &'a [(Uuid, crate::domain::Project)],
+    pub tasks: &'a [(Uuid, String, crate::domain::Task)],
+    pub users: &'a [User],
+    pub excluded_entries: &'a [Uuid],
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct UnbilledRow {
+    pub key: String,
+    pub label: String,
+    pub currency: String,
+    pub hours: f64,
+    pub amount_minor: u64,
+    pub entries: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct UnbilledTotal {
+    pub currency: String,
+    pub amount_minor: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct UnbilledReport {
+    pub group: String,
+    pub from: String,
+    pub to: String,
+    pub rows: Vec<UnbilledRow>,
+    pub total_hours: f64,
+    pub totals: Vec<UnbilledTotal>,
+}
+
+#[derive(Debug)]
+struct UnbilledAcc {
+    label: String,
+    currency: String,
+    hundredths: u64,
+    amount_minor: u64,
+    entries: usize,
+}
+
+/// Billable time in `[from, to]` that no non-draft invoice has claimed yet,
+/// grouped by customer, project or task and carrying the amount billable at
+/// today's resolved rate (import provenance wins, as it does on an invoice).
+///
+/// Money is partitioned per currency (#186): a customer whose projects bill in
+/// EUR and USD gets one row per currency rather than a merged cents figure.
+/// Rows are ordered by amount (largest first), then hours, then label.
+pub fn summarise_unbilled(
+    entries: &[Entry],
+    ctx: UnbilledContext<'_>,
+    kind: MonthlyGroup,
+    from: CivilDate,
+    to: CivilDate,
+) -> UnbilledReport {
+    let customer_by_id: std::collections::HashMap<Uuid, &Customer> =
+        ctx.customers.iter().map(|c| (c.id, c)).collect();
+    let project_by_key: std::collections::HashMap<(Uuid, &str), &crate::domain::Project> = ctx
+        .projects
+        .iter()
+        .map(|(cid, p)| ((*cid, p.code.0.as_str()), p))
+        .collect();
+    let task_by_key: std::collections::HashMap<(Uuid, &str, &str), &crate::domain::Task> = ctx
+        .tasks
+        .iter()
+        .map(|(cid, pcode, task)| ((*cid, pcode.as_str(), task.code.0.as_str()), task))
+        .collect();
+    let user_by_id: std::collections::HashMap<Uuid, &User> =
+        ctx.users.iter().map(|u| (u.id, u)).collect();
+    let excluded: std::collections::HashSet<Uuid> = ctx.excluded_entries.iter().copied().collect();
+    let user_rate = |entry: &Entry| -> Option<u64> {
+        entry
+            .user_id
+            .and_then(|uid| user_by_id.get(&uid).map(|u| u.default_rate_minor))
+    };
+
+    let mut acc: BTreeMap<String, UnbilledAcc> = BTreeMap::new();
+    for entry in entries {
+        if !entry.billable
+            || entry.externally_invoiced()
+            || entry.date < from
+            || entry.date > to
+            || excluded.contains(&entry.id)
+        {
+            continue;
+        }
+        let Some(customer) = customer_by_id.get(&entry.customer_id) else {
+            continue; // dangling reference: never fabricate a row for it.
+        };
+        let project_code = entry.project_code.0.as_str();
+        let project = project_by_key
+            .get(&(entry.customer_id, project_code))
+            .copied();
+        let task = entry.task_code.as_ref().and_then(|task_code| {
+            task_by_key
+                .get(&(entry.customer_id, project_code, task_code.0.as_str()))
+                .copied()
+        });
+        let (base_key, label) = group_identity(entry, customer, project, task, kind);
+        let (currency, rate) = entry.billing_rates(customer, project, user_rate(entry));
+        let amount = entry.billing_amount_minor(rate);
+        let key = format!("{base_key}|{}", currency.0);
+        let row = acc.entry(key).or_insert_with(|| UnbilledAcc {
+            label,
+            currency: currency.0.clone(),
+            hundredths: 0,
+            amount_minor: 0,
+            entries: 0,
+        });
+        row.hundredths = row.hundredths.saturating_add(u64::from(entry.hours.0));
+        row.amount_minor = row.amount_minor.saturating_add(amount);
+        row.entries += 1;
+    }
+
+    let total_hundredths: u64 = acc.values().map(|row| row.hundredths).sum();
+    let mut rows: Vec<UnbilledRow> = acc
+        .into_iter()
+        .map(|(key, row)| UnbilledRow {
+            key,
+            label: row.label,
+            currency: row.currency,
+            hours: round2(row.hundredths as f64 / 100.0),
+            amount_minor: row.amount_minor,
+            entries: row.entries,
+        })
+        .collect();
+    let mut currency_totals: BTreeMap<String, u64> = BTreeMap::new();
+    for row in &rows {
+        let total = currency_totals.entry(row.currency.clone()).or_insert(0);
+        *total = total.saturating_add(row.amount_minor);
+    }
+    rows.sort_by(|a, b| {
+        b.amount_minor
+            .cmp(&a.amount_minor)
+            .then_with(|| {
+                b.hours
+                    .partial_cmp(&a.hours)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    let totals = currency_totals
+        .into_iter()
+        .map(|(currency, amount_minor)| UnbilledTotal {
+            currency,
+            amount_minor,
+        })
+        .collect();
+
+    UnbilledReport {
+        group: kind.name().to_owned(),
+        from: from.to_string(),
+        to: to.to_string(),
+        rows,
+        total_hours: round2(total_hundredths as f64 / 100.0),
+        totals,
     }
 }
 
