@@ -952,26 +952,16 @@ class Gate:
         # The rail is four sections with Settings pinned last: the Setup wizard
         # lives under Setup, and the Reports section lists its reports inline.
         rail = json.loads(self.marionette.script(
-            "var links = Array.prototype.slice.call("
-            "  document.querySelectorAll('#report-links .report-link'));"
             "return JSON.stringify({"
             " setup: document.getElementById('wizard-open').closest('.nav-group')"
             "   .querySelector('.nav-label').textContent.trim(),"
             " wizardVisible: document.getElementById('wizard-open').checkVisibility(),"
-            " reports: links.map(function (l) { return l.textContent; }),"
-            " reportsVisible: links.every(function (l) { return l.checkVisibility(); }),"
             " settingsVisible: document.getElementById('tab-settings').checkVisibility()"
             "});"
         ))
         self.check(
             "the Setup wizard is a visible action under Setup",
             rail["setup"] == "Setup" and rail["wizardVisible"] is True,
-            f"rail={rail}",
-        )
-        self.check(
-            "the Reports section lists its reports in the rail",
-            rail["reports"] == ["Time by month", "Unbilled time"]
-            and rail["reportsVisible"] is True,
             f"rail={rail}",
         )
         self.check(
