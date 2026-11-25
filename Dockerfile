@@ -57,10 +57,32 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # glibc (a Debian 12 base would be older than the libc the binary links).
 # Pinned by digest for reproducibility.
 #
+# The distroless tag lags trixie-security. This overlay takes the patched
+# libzstd1 from the current Debian 13 repository (CVE-2026-124851) and replaces
+# the copy baked into the base image, including its dpkg status fragment so a
+# scanner sees the version that is actually shipped. Remove the overlay once a
+# newer distroless digest carries the fix.
+#
 # Harden at runtime (compose does this by default):
 #   --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp
 # ---------------------------------------------------------------------------
+FROM debian:13-slim AS runtime-libs
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends libzstd1 \
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /overlay/usr/lib/x86_64-linux-gnu /overlay/usr/share/doc \
+    /overlay/var/lib/dpkg/status.d \
+  && cp -a /usr/lib/x86_64-linux-gnu/libzstd.so.1* /overlay/usr/lib/x86_64-linux-gnu/ \
+  && cp -a /usr/share/doc/libzstd1 /overlay/usr/share/doc/ \
+  && dpkg-query -s libzstd1 > /overlay/var/lib/dpkg/status.d/libzstd1 \
+  && cd /overlay \
+  && find usr/lib/x86_64-linux-gnu/libzstd.so.1.5.7 usr/share/doc/libzstd1 \
+    -type f -exec md5sum {} + > var/lib/dpkg/status.d/libzstd1.md5sums
+
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:532c7a94f9e96ba9db75eb9388f4227751131c7cb0a411d1a8521af4096135de
+
+COPY --from=runtime-libs /overlay/ /
 
 LABEL org.opencontainers.image.title="TatuTime" \
   org.opencontainers.image.description="TatuTime timesheet server (API, GUI and contract in one binary)" \
