@@ -70,14 +70,19 @@ jobs:
           fi
           rustc --version
 
+      # The test, gui-test and deps jobs share one cargo registry volume and
+      # run concurrently. Cargo can unpack the same crate twice and fail with
+      # "failed to open .../.cargo-ok: File exists" (#491 post-merge run), so
+      # every cargo command in every job takes the same flock first. The lock
+      # is advisory and cross-container (the volume is the meeting point).
       - name: Format
-        run: cargo fmt --all -- --check
+        run: flock /usr/local/cargo/registry/.lock cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: flock /usr/local/cargo/registry/.lock cargo clippy --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --locked --all-targets
+        run: flock /usr/local/cargo/registry/.lock cargo test --locked --all-targets
 
   gui-test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
@@ -115,7 +120,8 @@ jobs:
             -v forgejo-sccache:/sccache \
             -v forgejo-cargo-registry:/usr/local/cargo/registry \
             -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
-            forge.ciurleo.com/tatuhq/rust-ci:1.100.0 cargo build --locked --release
+            forge.ciurleo.com/tatuhq/rust-ci:1.100.0 \
+            /usr/bin/flock /usr/local/cargo/registry/.lock cargo build --locked --release
 
       # The browser gate FAILS rather than skips when Firefox or python3 is
       # missing, so it can never silently no-op. Both come from ci-base.
@@ -215,7 +221,7 @@ jobs:
         run: |
           set -eu
           cargo deny --version
-          cargo deny check advisories licenses sources bans
+          flock /usr/local/cargo/registry/.lock cargo deny check advisories licenses sources bans
 
       # Renovate updates gui-test's packages but nothing fails on a new
       # advisory; this is the gate for the npm side of the tree.
