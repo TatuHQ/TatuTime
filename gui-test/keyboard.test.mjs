@@ -146,11 +146,11 @@ test('vertical sidebar tablist moves focus on ArrowDown/ArrowUp (#258)', () => {
     assert.equal(activeId(document), 'tab-timesheet', 'starts on the selected section');
 
     press(dom, 'ArrowDown');
-    assert.equal(activeId(document), 'tab-customers', 'ArrowDown → next sidebar section');
+    assert.equal(activeId(document), 'tab-invoices', 'ArrowDown → next sidebar section');
     press(dom, 'ArrowDown');
-    assert.equal(activeId(document), 'tab-projects', 'ArrowDown again → next section');
+    assert.equal(activeId(document), 'tab-expenses', 'ArrowDown again → next section');
     press(dom, 'ArrowUp');
-    assert.equal(activeId(document), 'tab-customers', 'ArrowUp → previous sidebar section');
+    assert.equal(activeId(document), 'tab-invoices', 'ArrowUp → previous sidebar section');
     dom.window.close();
 });
 
@@ -248,10 +248,10 @@ test('the migrated rail keeps the #258 vertical key contract (#232 inc 5)', () =
     press(dom, 'ArrowRight');
     assert.equal(activeId(document), 'tab-timesheet', 'ArrowRight does not move the vertical rail');
     press(dom, 'ArrowDown');
-    assert.equal(activeId(document), 'tab-customers', 'ArrowDown still moves the rail');
-    assert.equal(document.getElementById('tab-customers').tabIndex, 0, 'focus follows the roving tabindex');
+    assert.equal(activeId(document), 'tab-invoices', 'ArrowDown still moves the rail');
+    assert.equal(document.getElementById('tab-invoices').tabIndex, 0, 'focus follows the roving tabindex');
     assert.equal(document.getElementById('tab-timesheet').tabIndex, -1, 'the vacated tab leaves the tab order');
-    assert.equal(document.getElementById('tab-customers').getAttribute('aria-selected'), 'true',
+    assert.equal(document.getElementById('tab-invoices').getAttribute('aria-selected'), 'true',
         'moving focus still activates the section');
     press(dom, 'End');
     assert.equal(activeId(document), 'tab-settings', 'End still jumps to the last section');
@@ -291,6 +291,13 @@ test('the route table still names the tab ids the migrated markup carries (#232 
     for (const [tab, routes] of Object.entries(kb.TAB_ROUTES)) {
         assert.ok(document.getElementById(tab), `${tab} still exists in the shell`);
         if (typeof routes !== 'string') {
+            if (tab === 'tab-reports') {
+                // Reports share one section tab; the route keys are registry
+                // report keys, not element ids.
+                assert.deepEqual(Object.keys(routes).sort(), ['time-by-month', 'unbilled'],
+                    'the report routes name the registry reports');
+                continue;
+            }
             for (const sub of Object.keys(routes)) {
                 assert.ok(document.getElementById(sub), `${sub} still exists in the shell`);
             }

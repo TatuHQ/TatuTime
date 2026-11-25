@@ -5,6 +5,7 @@
 import { refreshPanel, suppressPanelRefresh, switchTab } from './boot.js';
 import { refreshTimeCal } from './calendar.js';
 import { $ } from './dom.js';
+import { activeReportKey, selectReport } from './reports.js';
 import { releaseTemplatePreview, resumeTemplatePreview } from './settings.js';
 import { refreshDay, refreshWeek } from './timesheet.js';
 
@@ -160,7 +161,10 @@ export const TAB_ROUTES = {
   'tab-invoices': '/invoices',
   'tab-expenses': '/expenses',
   'tab-submissions': '/approvals',
-  'tab-reports': '/reports',
+  'tab-reports': {
+    'time-by-month': '/reports/time-by-month',
+    unbilled: '/reports/unbilled',
+  },
   'tab-settings': {
     'settings-tab-users': '/settings/users',
     'settings-tab-import': '/settings/import',
@@ -189,6 +193,7 @@ export function currentRoute() {
   const routes = TAB_ROUTES[tab];
   if (typeof routes === 'string') return routes;
   if (tab === 'tab-timesheet') return routes[segActiveId] || DEFAULT_ROUTE;
+  if (tab === 'tab-reports') return routes[activeReportKey()] || '/reports/time-by-month';
   if (tab === 'tab-settings') return routes[activeTabId('#settings-tabs')] || '/settings/security';
   return DEFAULT_ROUTE;
 }
@@ -246,6 +251,7 @@ export function normaliseRoute(pathname) {
   const p = (pathname || '/').split('?')[0].replace(/\/+$/, '').toLowerCase();
   if (p === '' || p === '/') return DEFAULT_ROUTE;
   if (p === '/timesheets') return '/timesheets/day';
+  if (p === '/reports') return '/reports/time-by-month';
   if (p === '/settings') return '/settings/security';
   return KNOWN_ROUTES.has(p) ? p : null;
 }
@@ -267,6 +273,9 @@ export function applyRoute(route) {
   }[top];
   const tab = tabFor && $(tabFor);
   if (!tab || tab.hidden) return false;
+  // Reports share one section tab: pick the report before switching, so the
+  // panel's first refresh loads the report the URL names.
+  if (top === 'reports') selectReport(sub || 'time-by-month');
   switchTab(tabFor);
   if (tabFor === 'tab-timesheet') {
     const seg = { day: 'ts-day', week: 'ts-week', calendar: 'ts-cal' }[sub || 'day'];
@@ -377,10 +386,10 @@ export function initResponsiveNavigation() {
   });
   sidebar.addEventListener('click', (event) => {
     if (!drawer.open) return;
-    const action = event.target.closest('[role="tab"], #wizard-open, #logout');
+    const action = event.target.closest('[role="tab"], .report-link, #wizard-open, #logout');
     if (!action) return;
     close();
-    if (action.matches('[role="tab"]')) {
+    if (action.matches('[role="tab"], .report-link')) {
       queueMicrotask(() => $('main').focus({ preventScroll: true }));
     }
   }, true);

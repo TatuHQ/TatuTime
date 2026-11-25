@@ -148,6 +148,7 @@ pub const API_ROUTES: &[(&str, &str, Tier)] = &[
     ("DELETE", "/api/entries/{id}", Tier::Member),
     ("GET", "/api/reports/summary", Tier::Member),
     ("GET", "/api/reports/monthly", Tier::Member),
+    ("GET", "/api/reports/unbilled", Tier::Member),
     ("GET", "/api/reports/export.csv", Tier::Member),
     ("GET", "/api/categories", Tier::Member),
     ("POST", "/api/categories", Tier::Member),
@@ -308,8 +309,8 @@ pub fn acquire_server_lock(root: &std::path::Path) -> Result<std::fs::File, Stri
 /// This is the server half of a pair: the client mirror is `TAB_ROUTES` /
 /// `KNOWN_ROUTES` in `web/js/route.js`, and
 /// `tests::route_parity::gui_routes_match_spa_allowlist` fails the build if the
-/// two lists drift (#264). `""`, `/timesheets` and `/settings` are server-only
-/// entry points the client canonicalises to a concrete view.
+/// two lists drift (#264). `""`, `/timesheets`, `/reports` and `/settings` are
+/// server-only entry points the client canonicalises to a concrete view.
 const SPA_ROUTES: &[&str] = &[
     "",
     "/timesheets",
@@ -323,6 +324,8 @@ const SPA_ROUTES: &[&str] = &[
     "/expenses",
     "/approvals",
     "/reports",
+    "/reports/time-by-month",
+    "/reports/unbilled",
     "/settings",
     "/settings/users",
     "/settings/import",
@@ -385,7 +388,7 @@ mod tests {
                     _ => i += 1,
                 }
             }
-            for alias in ["", "/timesheets", "/settings"] {
+            for alias in ["", "/timesheets", "/reports", "/settings"] {
                 from_js.push(alias.to_string());
             }
             from_js.sort();

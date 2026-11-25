@@ -88,11 +88,12 @@ test('the shell ships the official form vocabulary and no bespoke class (#232 ph
     assert.equal(document.querySelectorAll('.hint').length, 0, 'no .hint survives');
     assert.equal(document.querySelectorAll('.form-error').length, 0, 'no .form-error survives');
     // The filter bars and the dialog prompt stay app-owned on purpose: they are
-    // horizontal/compact controls, not stacked form rows. 17 = the hierarchy
+    // horizontal/compact controls, not stacked form rows. 16 = the hierarchy
     // registers (1 customer status + 2 projects + 3 tasks + 2 expenses) plus the
     // six invoice filter fields (status, search, customer, project, from, to)
-    // plus the three shared Reports controls (report, from, to).
-    assert.equal(document.querySelectorAll('.filter-field').length, 17, 'the compact filter controls stay app-owned');
+    // plus the two shared Reports controls (from, to); the report itself is the
+    // rail list, and each report adds its own grouping select at run time.
+    assert.equal(document.querySelectorAll('.filter-field').length, 16, 'the compact filter controls stay app-owned');
     dom.window.close();
 });
 

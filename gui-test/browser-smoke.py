@@ -344,6 +344,10 @@ REPORTS_VISIBLE = (
     " panelHidden: !!panel && panel.hidden,"
     " pathname: location.pathname,"
     " timesheetShown: !document.getElementById('panel-timesheet').hidden,"
+    " reports: Array.prototype.map.call("
+    "   document.querySelectorAll('#report-links .report-link'),"
+    "   function (link) { return link.textContent; }),"
+    " currentReport: (document.querySelector('#report-links .report-link[aria-current=\"page\"]')||{}).textContent || '',"
     " rail: Array.prototype.filter.call(document.querySelectorAll('#tabs [role=tab]'),"
     " function (tab) { return !tab.hidden; }).map(function (tab) { return tab.id; }).join(',')"
     "});"
@@ -945,36 +949,35 @@ class Gate:
         )
         self.check("the shell was loaded as one ES module", len(info["modules"]) == 1
                    and info["modules"][0].endswith("/app.js"), f"modules={info['modules']}")
-        # `checkVisibility()` is the painted truth for a collapsed disclosure:
-        # Firefox renders the content in a `::details-content` box whose
-        # `content-visibility` is hidden, so a child keeps a layout box while
-        # nothing of it is drawn.
-        collapsed = json.loads(self.marionette.script(
-            "var group = document.getElementById('more-tools');"
-            "var summary = group.querySelector('summary');"
+        # The rail is four sections with Settings pinned last: the Setup wizard
+        # lives under Setup, and the Reports section lists its reports inline.
+        rail = json.loads(self.marionette.script(
+            "var links = Array.prototype.slice.call("
+            "  document.querySelectorAll('#report-links .report-link'));"
             "return JSON.stringify({"
-            " open: group.open,"
-            " summary: summary.textContent.trim(),"
-            " tabVisible: document.getElementById('tab-reports').checkVisibility(),"
+            " setup: document.getElementById('wizard-open').closest('.nav-group')"
+            "   .querySelector('.nav-label').textContent.trim(),"
             " wizardVisible: document.getElementById('wizard-open').checkVisibility(),"
-            " summaryVisible: summary.checkVisibility(),"
-            " settingsVisible: document.getElementById('tab-settings').checkVisibility(),"
-            " height: Math.round(group.getBoundingClientRect().height),"
-            " summaryHeight: Math.round(summary.getBoundingClientRect().height)"
+            " reports: links.map(function (l) { return l.textContent; }),"
+            " reportsVisible: links.every(function (l) { return l.checkVisibility(); }),"
+            " settingsVisible: document.getElementById('tab-settings').checkVisibility()"
             "});"
         ))
         self.check(
-            "the rail folds its tools into a collapsed disclosure",
-            collapsed["open"] is False and collapsed["summary"] == "More tools"
-            and collapsed["tabVisible"] is False and collapsed["wizardVisible"] is False
-            and collapsed["summaryVisible"] is True
-            and collapsed["height"] - collapsed["summaryHeight"] <= 12,
-            f"more-tools={collapsed}",
+            "the Setup wizard is a visible action under Setup",
+            rail["setup"] == "Setup" and rail["wizardVisible"] is True,
+            f"rail={rail}",
         )
         self.check(
-            "Settings stays on the rail while the tools are folded away",
-            collapsed["settingsVisible"] is True,
-            f"more-tools={collapsed}",
+            "the Reports section lists its reports in the rail",
+            rail["reports"] == ["Time by month", "Unbilled time"]
+            and rail["reportsVisible"] is True,
+            f"rail={rail}",
+        )
+        self.check(
+            "Settings stays on the rail",
+            rail["settingsVisible"] is True,
+            f"rail={rail}",
         )
 
     def auth_mobile_fit(self):
@@ -1256,8 +1259,10 @@ class Gate:
             )
             if path == "/reports":
                 self.check(
-                    "/reports opens the More tools disclosure, so the rail shows the active destination",
-                    self.marionette.script("return document.getElementById('more-tools').open === true;"),
+                    "/reports marks a report as current in the rail",
+                    self.marionette.script(
+                        "return !!document.querySelector('#report-links .report-link[aria-current=\"page\"]');"
+                    ),
                 )
             if path == "/timesheets/week":
                 align = self.marionette.script(WEEK_COLUMN_ALIGNMENT)
@@ -1359,8 +1364,8 @@ class Gate:
             f"pathname={approvals['pathname']!r} timesheet shown={approvals['timesheetShown']}",
         )
 
-        # Reports is a visible tool: its deep link opens the panel rather than
-        # falling back to the default view.
+        # Reports is a visible section: its deep link opens the panel and lists
+        # the registry's reports beneath it rather than falling back.
         self.navigate("/reports")
         self.wait_script(
             "document.readyState === 'complete'"
@@ -1369,11 +1374,17 @@ class Gate:
         )
         reports = json.loads(self.marionette.script(REPORTS_VISIBLE))
         self.check(
-            "the Reports rail entry is visible in More tools",
+            "the Reports rail entry is visible in its own section",
             not reports["tabHidden"] and not reports["itemHidden"]
             and reports["itemHeight"] > 0
             and reports["selected"] == "true"
             and "tab-reports" in reports["rail"].split(","),
+            f"reports={reports}",
+        )
+        self.check(
+            "the Reports section lists its reports and marks the current one",
+            reports["reports"] == ["Time by month", "Unbilled time"]
+            and reports["currentReport"] == "Time by month",
             f"reports={reports}",
         )
         self.check(
@@ -1383,7 +1394,8 @@ class Gate:
         )
         self.check(
             "/reports opens the Reports view",
-            reports["pathname"].rstrip("/") == "/reports" and not reports["timesheetShown"],
+            reports["pathname"].rstrip("/") == "/reports/time-by-month"
+            and not reports["timesheetShown"],
             f"pathname={reports['pathname']!r} timesheet shown={reports['timesheetShown']}",
         )
 

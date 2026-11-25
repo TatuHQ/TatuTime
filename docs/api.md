@@ -32,7 +32,9 @@ ignores a trailing slash.
 | `/invoices` | Invoices |
 | `/expenses` | Expenses |
 | `/approvals` | Approvals |
-| `/reports` | Reports |
+| `/reports` | Reports; canonicalised to `/reports/time-by-month` |
+| `/reports/time-by-month` | Time by month report |
+| `/reports/unbilled` | Unbilled time report |
 | `/settings` | Entry point; canonicalised to a concrete settings view |
 | `/settings/users` | Users |
 | `/settings/company` | Company identity |

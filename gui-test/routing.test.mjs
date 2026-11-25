@@ -132,12 +132,12 @@ test('navigation updates the address bar and popstate restores the view', async 
   window.dispatchEvent(new window.PopStateEvent('popstate'));
   assert.ok(tabSelected(document, 'tab-customers'), 'the view is restored from the URL');
   assert.equal(document.getElementById('panel-customers').hidden, false);
-  // Reports is a real tool now, so popstate opens its panel.
+  // The Reports section is a real destination: /reports names its first report.
   window.history.pushState({ path: '/reports' }, '', '/reports');
   window.dispatchEvent(new window.PopStateEvent('popstate'));
   assert.ok(tabSelected(document, 'tab-reports'), 'Reports is restored from the URL');
   assert.equal(document.getElementById('panel-reports').hidden, false, 'its panel opens');
-  assert.equal(window.location.pathname, '/reports');
+  assert.equal(window.location.pathname, '/reports/time-by-month', 'the alias canonicalises');
   dom.window.close();
 });
 
@@ -147,7 +147,18 @@ test('a Reports deep link opens the section at boot', async () => {
   assert.ok(tabSelected(document, 'tab-reports'), 'the Reports tab is selected');
   assert.equal(document.getElementById('panel-reports').hidden, false, 'the Reports panel is open');
   assert.equal(document.getElementById('page-title').textContent, 'Reports');
-  assert.equal(dom.window.location.pathname, '/reports', 'the canonical URL is kept');
+  assert.equal(dom.window.location.pathname, '/reports/time-by-month', 'the canonical URL is kept');
+  dom.window.close();
+});
+
+test('a report deep link selects the report under the Reports section', async () => {
+  const dom = await bootAt('http://localhost/reports/unbilled');
+  const { document } = dom.window;
+  assert.ok(tabSelected(document, 'tab-reports'), 'the Reports tab is selected');
+  const current = [...document.querySelectorAll('#report-links .report-link')]
+    .find((link) => link.getAttribute('aria-current') === 'page');
+  assert.equal(current?.textContent, 'Unbilled time', 'the report named by the URL is current');
+  assert.equal(dom.window.location.pathname, '/reports/unbilled');
   dom.window.close();
 });
 

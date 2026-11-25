@@ -367,6 +367,29 @@ async fn gather_hierarchy(app: &AppState, customers: &[Customer]) -> Result<Hier
     .await
 }
 
+/// The task tier label data for the project/customer pairs an entry set touches.
+/// Only a task grouping needs it — it is a label source, never a billing input.
+async fn gather_tasks(
+    app: &AppState,
+    entries: &[Entry],
+) -> Result<Vec<(Uuid, String, crate::domain::Task)>, ApiError> {
+    let needed: std::collections::BTreeSet<(Uuid, String)> = entries
+        .iter()
+        .map(|e| (e.customer_id, e.project_code.0.clone()))
+        .collect();
+    let needed: Vec<(Uuid, String)> = needed.into_iter().collect();
+    store_blocking("report tasks", &app.store, move |s| {
+        let mut tasks = Vec::new();
+        for (customer_id, project_code) in needed {
+            for task in s.list_tasks(customer_id, &project_code)? {
+                tasks.push((customer_id, project_code.clone(), task));
+            }
+        }
+        Ok(tasks)
+    })
+    .await
+}
+
 /// `GET /reports/monthly`: hours per calendar month, grouped by customer,
 /// project or task. The read side of the GUI's Reports section; like the
 /// summary it is member-tier and scoped to the caller's own entries (#51).
@@ -420,21 +443,7 @@ pub async fn monthly_report(
     // The task tier is loaded only for a task grouping: it is label data, not
     // billing input, so a customer/project report must not pay for the fan-out.
     let tasks = if kind == report::MonthlyGroup::Task {
-        let needed: std::collections::BTreeSet<(Uuid, String)> = entries
-            .iter()
-            .map(|e| (e.customer_id, e.project_code.0.clone()))
-            .collect();
-        let needed: Vec<(Uuid, String)> = needed.into_iter().collect();
-        store_blocking("monthly tasks", &app.store, move |s| {
-            let mut tasks = Vec::new();
-            for (customer_id, project_code) in needed {
-                for task in s.list_tasks(customer_id, &project_code)? {
-                    tasks.push((customer_id, project_code.clone(), task));
-                }
-            }
-            Ok(tasks)
-        })
-        .await?
+        gather_tasks(&app, &entries).await?
     } else {
         Vec::new()
     };
@@ -447,6 +456,70 @@ pub async fn monthly_report(
         },
         kind,
         billable_filter,
+        from,
+        to,
+    );
+    Ok(Json(report).into_response())
+}
+
+/// `GET /reports/unbilled`: billable time in a range that no non-draft invoice
+/// has claimed yet, grouped by customer, project or task, with the amount
+/// billable at today's resolved rate. Member-tier and scoped to the caller's
+/// own entries (#51), like the other time reports.
+#[derive(Debug, serde::Deserialize)]
+pub struct UnbilledQuery {
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+}
+
+pub async fn unbilled_report(
+    State(app): State<AppState>,
+    actor: AuthUser,
+    Query(q): Query<UnbilledQuery>,
+) -> ApiResult {
+    let (from, to) = parse_range(q.from.as_ref(), q.to.as_ref())?;
+    let kind = match q.group.as_deref().unwrap_or("customer") {
+        "customer" => report::MonthlyGroup::Customer,
+        "project" => report::MonthlyGroup::Project,
+        "task" => report::MonthlyGroup::Task,
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "unknown group '{other}' (use customer, project or task)"
+            )));
+        }
+    };
+    let mut entries = store_blocking("unbilled entries", &app.store, move |s| {
+        s.list_range(from, to)
+    })
+    .await?;
+    // Private-per-user (#51): members report only on their own time.
+    entries.retain(|e| visible_to(&actor.0, e.user_id));
+    let customers: Vec<Customer> =
+        store_blocking("unbilled customers", &app.store, |s| s.list_customers()).await?;
+    let (projects, users) = gather_hierarchy(&app, &customers).await?;
+    let invoices = store_blocking("unbilled invoices", &app.store, |s| s.list_invoices()).await?;
+    // The single "already invoiced" predicate (#8/#248): drafts stay billable,
+    // every other status (issued, settled, written off) is excluded.
+    let (excluded_entries, _excluded_expenses) = crate::domain::already_invoiced(&invoices);
+    let tasks = if kind == report::MonthlyGroup::Task {
+        gather_tasks(&app, &entries).await?
+    } else {
+        Vec::new()
+    };
+    let report = report::summarise_unbilled(
+        &entries,
+        report::UnbilledContext {
+            customers: &customers,
+            projects: &projects,
+            tasks: &tasks,
+            users: &users,
+            excluded_entries: &excluded_entries,
+        },
+        kind,
         from,
         to,
     );

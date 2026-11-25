@@ -476,12 +476,6 @@ body {
    text-overflow: ellipsis;
 }
 
-.more-tools-group {
-   border-top: 1px solid var(--line);
-   margin-top: .45rem;
-   padding-top: .4rem;
-}
-
 /* #349: `.invoice-trends` is no longer a <details> (the promoted top section
    is a plain section + p-card), so only the still-collapsible disclosures keep
    the summary skin. */
@@ -2545,44 +2539,46 @@ dialog.p-modal::backdrop {
    margin-top: auto;
 }
 
-/* More tools is a native disclosure, so its open/closed state is announced and
-   keyboard-operable for free. It must not inherit `.nav-group`'s flex column (a
-   flex display boxes a details' summary and content side by side), and the app
-   paints its own chevron because the group label is a summary, not a tab. */
-.more-tools-group {
-   display: block;
+/* The report list under the Reports section and the Setup wizard utility: rail
+   actions, deliberately indented like nested destinations rather than tabs. */
+.report-links {
+   display: flex;
+   flex-direction: column;
+   gap: .1rem;
 }
 
-.more-tools-group>summary {
+.report-links .report-link,
+.nav-group>.nav-action {
    display: flex;
    align-items: center;
-   cursor: pointer;
-   list-style: none;
-}
-
-.more-tools-group>summary::-webkit-details-marker {
-   display: none;
-}
-
-.more-tools-group>summary::after {
-   content: '\25B8';
-   margin-left: .35rem;
-   font-size: .8rem;
-   line-height: 1;
-}
-
-.more-tools-group[open]>summary::after {
-   content: '\25BE';
-}
-
-.more-tools-group>summary:focus-visible {
-   outline: 3px solid var(--focus);
-   outline-offset: 1px;
-}
-
-.more-tools-group .nav-action {
    width: 100%;
-   margin-top: .3rem;
+   min-height: 2.25rem;
+   justify-content: flex-start;
+   text-align: left;
+   padding: .4rem .7rem .4rem 1.55rem;
+   border: 0;
+   border-left: 3px solid transparent;
+   border-radius: 0 var(--radius) var(--radius) 0;
+   background: none;
+   color: var(--fg);
+   font-weight: 500;
+}
+
+.nav-group>.nav-action {
+   padding-left: .7rem;
+   margin-top: .15rem;
+}
+
+.report-links .report-link:hover,
+.nav-group>.nav-action:hover {
+   background: var(--row-alt);
+}
+
+.report-links .report-link[aria-current="page"] {
+   background: var(--accent-soft);
+   color: var(--brand-deep);
+   border-left-color: var(--accent);
+   font-weight: 700;
 }
 
 .nav-label {

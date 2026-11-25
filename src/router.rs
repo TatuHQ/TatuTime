@@ -83,6 +83,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/reports/summary", get(api::summary))
         .route("/reports/monthly", get(api::monthly_report))
+        .route("/reports/unbilled", get(api::unbilled_report))
         .route("/reports/export.csv", get(api::export_csv))
         .route(
             "/categories",
