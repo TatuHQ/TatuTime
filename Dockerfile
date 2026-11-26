@@ -80,7 +80,7 @@ RUN apt-get update \
   && find usr/lib/x86_64-linux-gnu/libzstd.so.1.5.7 usr/share/doc/libzstd1 \
     -type f -exec md5sum {} + > var/lib/dpkg/status.d/libzstd1.md5sums
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:532c7a94f9e96ba9db75eb9388f4227751131c7cb0a411d1a8521af4096135de
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
 
 COPY --from=runtime-libs /overlay/ /
 
