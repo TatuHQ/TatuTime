@@ -5,7 +5,7 @@
 import { refreshPanel, suppressPanelRefresh, switchTab } from './boot.js';
 import { refreshTimeCal } from './calendar.js';
 import { $ } from './dom.js';
-import { activeReportKey, selectReport } from './reports.js';
+import { activeReportKey, selectReport, setReportCurrent } from './reports.js';
 import { releaseTemplatePreview, resumeTemplatePreview } from './settings.js';
 import { refreshDay, refreshWeek } from './timesheet.js';
 
@@ -506,6 +506,10 @@ export function initTabs() {
       const panel = $(t.getAttribute('aria-controls'));
       if (panel) panel.hidden = t !== tab;
     });
+    // The report rail entry is marked `aria-current` while Reports is the
+    // selected section; leaving the section must drop the marker, or the last
+    // report (e.g. "Time by month") keeps looking selected everywhere.
+    setReportCurrent(tab.id === 'tab-reports');
     const title = $('page-title');
     if (title) title.textContent = tab.textContent.trim();
     // #365: the sidebar hides the whole Settings section without touching any

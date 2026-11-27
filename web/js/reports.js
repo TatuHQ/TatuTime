@@ -154,12 +154,23 @@ function activeReport() {
 export function selectReport(key) {
   const known = !!REPORTS[key];
   activeKey = known ? key : Object.keys(REPORTS)[0];
-  for (const link of document.querySelectorAll('#report-links .report-link')) {
-    if (link.dataset.report === activeKey) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
-  }
+  // Mark the chosen report; the tab router clears the marker again when the
+  // user leaves the Reports section (see `activate` in route.js).
+  setReportCurrent(true);
   renderFilters(activeReport());
   return known;
+}
+
+/// The rail's report list marks the selected report with `aria-current`. That
+/// is a location marker, not a stored preference: it is only truthful while the
+/// Reports section itself is the selected view, so the tab router calls this
+/// with `false` when the user moves to any other section and `true` when they
+/// come back.
+export function setReportCurrent(current) {
+  for (const link of document.querySelectorAll('#report-links .report-link')) {
+    if (current && link.dataset.report === activeKey) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
 }
 
 function range() {

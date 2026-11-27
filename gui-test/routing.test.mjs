@@ -162,6 +162,19 @@ test('a report deep link selects the report under the Reports section', async ()
   dom.window.close();
 });
 
+test('the report highlight belongs to the Reports section, not the rail', async () => {
+  const dom = await bootAt('http://localhost/reports/time-by-month');
+  const { document } = dom.window;
+  const currentReport = () => document.querySelector('#report-links .report-link[aria-current="page"]');
+  assert.ok(currentReport(), 'the deep-linked report is marked current while Reports is open');
+  document.getElementById('tab-timesheet').click();
+  assert.equal(currentReport(), null, 'leaving Reports clears the report highlight');
+  assert.ok(tabSelected(document, 'tab-timesheet'));
+  document.getElementById('tab-reports').click();
+  assert.ok(currentReport(), 'returning to Reports restores the highlight');
+  dom.window.close();
+});
+
 test('mobile shortcuts open daily time and expenses and follow Back navigation', async () => {
   const dom = await bootAt('http://localhost/timesheets/week');
   const { window, document } = dom.window;
