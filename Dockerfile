@@ -5,7 +5,7 @@
 # by the same compiler CI and developers use. Pinned by tag *and* digest: the
 # digest is what makes the build reproducible, the tag keeps it readable.
 # ---------------------------------------------------------------------------
-FROM rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS builder
+FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
 
 WORKDIR /build
 ENV CARGO_TERM_COLOR=never \
