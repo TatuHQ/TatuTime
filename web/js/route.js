@@ -295,6 +295,11 @@ export function applyRoute(route) {
     const target = $(settingsId || 'settings-tab-security');
     if (target && !target.hidden) target.click();
   }
+  // #506: Reports render from data, and `switchTab` suppresses the show-refresh
+  // it would otherwise trigger. A deep link, a reload or Back therefore has to
+  // ask for the report the URL names here — otherwise the panel keeps whatever
+  // body it had (empty on a cold load) while the rail moves on.
+  if (tabFor === 'tab-reports') refreshPanel('tab-reports');
   return true;
 }
 

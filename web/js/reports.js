@@ -14,6 +14,7 @@
 // owns only what is genuinely different about it.
 import { API_BASE, api } from './api.js';
 import { $, announce, el, formatMoney, panelRefresh } from './dom.js';
+import { createSeqGuard } from './seq.js';
 import { MONTH_NAMES } from './timesheet.js';
 
 const SERIES_LIMIT = 8;
@@ -394,12 +395,29 @@ export async function runReport(evt) {
   return panelRefresh('panel-reports', 'the report', runReportBody).catch(() => { });
 }
 
+// Last-call-wins (#507): a slow response must never paint over the report the
+// user switched to. `begin()` is taken synchronously, before the first await, so
+// the moment a newer run starts the older ticket is dead — even if its payload
+// arrives first.
+const beginReportRun = createSeqGuard();
+
 async function runReportBody() {
-  const report = activeReport();
+  // The registry key is the report's identity (`REPORTS` itself is keyed by
+  // it); the report object carries no key of its own.
+  const key = activeReportKey();
+  const report = REPORTS[key];
   if (!report) return;
   const bounds = range();
   if (!bounds.from || !bounds.to) return;
   const values = filterValues(report);
+  const isCurrent = beginReportRun();
+  const data = await report.load(bounds, values);
+  // Stale: a newer report run (or the same one with new filters) owns the
+  // panel now. Painting anything here — link, chart, table, total, live
+  // region — would describe the wrong report.
+  if (!isCurrent() || activeReportKey() !== key) return;
+  // The CSV link describes THIS data, so it is assigned only once the payload
+  // is known to belong to the report the URL names.
   const csv = $('csv-link');
   if (report.csv) {
     csv.href = report.csv(bounds, values);
@@ -407,7 +425,6 @@ async function runReportBody() {
   } else {
     csv.hidden = true;
   }
-  const data = await report.load(bounds, values);
   report.render(data, bounds, values);
   const count = data.rows?.length ?? 0;
   const amounts = moneyTotals(data.totals);
