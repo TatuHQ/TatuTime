@@ -592,19 +592,24 @@ pub fn build_registry(
 
 /// Builds the registry from vault/env. Entra/Okta share the OIDC-style secret
 /// key; the SAML adapter needs a pinned certificate fingerprint. A production
-/// deployment that has no dedicated SSO signing key fails at boot (#508) — the
-/// refusal is deliberate: silently disabling SSO would leave the login screen
+/// deployment that has no dedicated SSO signing key refuses to boot (#508) —
+/// the refusal is deliberate: silently disabling SSO would leave the login screen
 /// advertising a provider that can only reject, and silently keeping the shared
 /// secret is the vulnerability itself.
-#[must_use]
+///
+/// Returns `Err(SsoConfigError::SharedSecretInProduction)` on the refusal rather
+/// than panicking: the caller surfaces it with a clear reason and a non-zero
+/// exit, never an unstructured crash.
+///
+/// The lenient callers (the test/dev `AppState::with_session`) read `TATU_ENV`
+/// here; the production boot path takes the flag from `main`, which already
+/// decided it for the session policy — see [`build_registry`].
 pub fn registry_from_vault(
     vault: Option<&crate::vault::SecretVault>,
     cfg: &crate::appconfig::AppConfig,
-) -> SsoRegistry {
+) -> Result<SsoRegistry, SsoConfigError> {
     let production = std::env::var("TATU_ENV").as_deref() == Ok("production");
-    build_registry(vault, cfg, production).unwrap_or_else(|error| {
-        panic!("refusing to start: {error}");
-    })
+    build_registry(vault, cfg, production)
 }
 
 /// #19 role mapping: SSO groups decide the role. Admin membership is
@@ -807,6 +812,62 @@ mod tests {
         assert!(idp.verify(&idp.issue(&within_skew), "").is_ok());
     }
 
+    /// The cap bounds memory against a hostile token stream, and eviction must
+    /// never be a way to replay a token: the entry that leaves is the one with
+    /// the smallest expiry (stale ids are pruned first), while every still-live
+    /// id keeps its rejection, and the map never grows past the cap.
+    #[test]
+    fn the_replay_cache_prunes_the_stalest_id_at_the_limit() {
+        let cache = ReplayCache::default();
+        let now = Timestamp::now().as_second();
+        let expiry = |i: usize| now + 600 + i as i64;
+        for i in 0..REPLAY_LIMIT {
+            assert!(
+                cache.accept(&format!("id-{i}"), expiry(i), now),
+                "id-{i} accepted"
+            );
+        }
+        assert_eq!(
+            cache.seen.lock().unwrap().len(),
+            REPLAY_LIMIT,
+            "filled to the cap"
+        );
+
+        assert!(
+            !cache.accept("id-7", expiry(7), now),
+            "a live id inside the cap is still refused"
+        );
+        // A fresh id is accepted, and the smallest-expiry entry is the one
+        // that leaves.
+        assert!(
+            cache.accept("fresh", now + 3600, now),
+            "a fresh id is accepted at the cap"
+        );
+        assert_eq!(
+            cache.seen.lock().unwrap().len(),
+            REPLAY_LIMIT,
+            "the cap is never exceeded"
+        );
+        assert!(
+            !cache.accept("id-1", expiry(1), now) && !cache.accept("id-4095", expiry(4095), now),
+            "the other live ids stay refused"
+        );
+        assert!(
+            cache.accept("id-0", expiry(0), now),
+            "the evicted entry is the smallest-expiry one"
+        );
+
+        // A hostile stream of new ids cannot grow the map past the cap.
+        for i in 0..100 {
+            cache.accept(&format!("stream-{i}"), now + 3600, now);
+        }
+        assert_eq!(
+            cache.seen.lock().unwrap().len(),
+            REPLAY_LIMIT,
+            "bounded under a token stream"
+        );
+    }
+
     #[test]
     fn a_dedicated_signing_key_is_required_in_production() {
         // #508: the OAuth client secret is shared with every code-exchange
@@ -907,14 +968,15 @@ mod tests {
                 .unwrap();
         vault.put("oidc.client_secret", "stub-secret").unwrap();
         let cfg = crate::appconfig::AppConfig::empty();
+        let registry = registry_from_vault(Some(&vault), &cfg).unwrap();
         assert!(
-            !registry_from_vault(Some(&vault), &cfg).enabled(),
+            !registry.enabled(),
             "no allowed domains configured => no SSO provider is registered"
         );
 
         // Once a domain is configured the provider is enabled as before.
         vault.put("sso.allowed_domains", "tatutime.test").unwrap();
-        let registry = registry_from_vault(Some(&vault), &cfg);
+        let registry = registry_from_vault(Some(&vault), &cfg).unwrap();
         assert!(registry.enabled());
         assert_eq!(registry.names(), vec!["oidc".to_string()]);
     }

@@ -215,7 +215,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             store = store.with_max_docs(max as usize);
         }
     }
-    let state = AppState::boot(store, Arc::new(session), vault_boot, cfg.clone());
+    let state = AppState::boot(
+        store,
+        Arc::new(session),
+        vault_boot,
+        cfg.clone(),
+        production,
+    )
+    .map_err(|e| {
+        tracing::error!("{e}");
+        e
+    })?;
 
     // Background scheduler (#61) with the reminder job (#22). Recurring
     // invoices (#26) and budget alerts (#30) register here too.

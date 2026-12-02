@@ -287,3 +287,72 @@ async fn sso_assertion_is_csrf_exempt_pre_session() {
     let res = app.router.clone().oneshot(req).await.expect("oneshot");
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
+
+/// #508 through the real constructor: a production boot that has an OIDC client
+/// secret but no dedicated SSO signing key must be REFUSED — the refusal has to
+/// survive `AppState::boot`, not just `sso::build_registry`. `production` is
+/// threaded in the way `main` passes it, so no process environment is mutated.
+#[test]
+fn sso_production_boot_refuses_the_shared_signing_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("data");
+    let key = "0123456789abcdef0123456789abcdef";
+    // `Store` is a handle, not `Clone`: every boot opens its own. The first
+    // open also creates `data/`, so `open_for_boot` can write `vault.key`
+    // there and the vault store below can be written to at all.
+    let open_store = || Store::open(&root).expect("open store");
+    let store = open_store();
+    let boot = tatu_time::vault::open_for_boot(&root, Some(key.to_string()), None, true)
+        .expect("vault boot");
+    let vault = boot.vault.clone().expect("vault");
+    vault
+        .put("oidc.client_secret", "shared-client-secret")
+        .expect("put client secret");
+    vault
+        .put("sso.allowed_domains", "tatutime.test")
+        .expect("put allowed domains");
+    let session = Arc::new(Session::new(
+        b"test-session-secret-0000000000000032".to_vec(),
+        3600,
+        false,
+    ));
+    let cfg = Arc::new(tatu_time::appconfig::AppConfig::empty());
+
+    let refused = match AppState::boot(store, session.clone(), boot.clone(), cfg.clone(), true) {
+        Ok(_) => panic!("a production boot on the shared secret must be refused"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        refused,
+        tatu_time::sso::SsoConfigError::SharedSecretInProduction,
+        "boot must carry the #508 refusal out, not panic or ignore it"
+    );
+
+    // Outside production the same configuration boots (test mode, with a
+    // warning), and a dedicated key makes it production-ready.
+    assert!(
+        AppState::boot(
+            open_store(),
+            session.clone(),
+            boot.clone(),
+            cfg.clone(),
+            false
+        )
+        .is_ok(),
+        "a non-production boot keeps working, so the refusal is the flag, not the vault"
+    );
+    vault
+        .put("sso.signing_key", "dedicated-signing-key")
+        .expect("put signing key");
+    assert!(
+        AppState::boot(
+            open_store(),
+            session.clone(),
+            boot.clone(),
+            cfg.clone(),
+            true
+        )
+        .is_ok(),
+        "a dedicated signing key is production-ready"
+    );
+}
