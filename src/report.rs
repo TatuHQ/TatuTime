@@ -809,11 +809,18 @@ pub fn invoice_report(
     to: CivilDate,
 ) -> InvoiceReport {
     use crate::domain::InvoiceStatus;
+    // One register rule for every aggregate in this report (#511): a superseded
+    // original is history, not an active document, so it sits out of the rows,
+    // the status counts and the revenue map alike. Counting it too made a
+    // revised invoice appear twice — double revenue on the panel's headline
+    // card, and `issued` one higher than the table below it.
+    let active: Vec<&crate::domain::Invoice> =
+        invoices.iter().filter(|i| !i.is_superseded()).collect();
     let mut rows: Vec<InvoiceReportRow> = Vec::new();
     for c in customers {
-        let mine: Vec<&crate::domain::Invoice> = invoices
+        let mine: Vec<&crate::domain::Invoice> = active
             .iter()
-            .filter(|i| !i.is_superseded())
+            .copied()
             .filter(|i| i.customer_id == c.id && i.status != InvoiceStatus::Draft)
             .filter(|i| i.period_to >= from && i.period_from <= to)
             .collect();
@@ -842,39 +849,48 @@ pub fn invoice_report(
         }
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.revenue_minor));
+    // One register rule for every aggregate in this report (#511): a superseded
+    // original is history, not an active document, so it sits out of the status
+    // counts, the revenue map and the rows alike. Counting it too made a revised
+    // invoice appear twice — double revenue on the panel's headline card and
+    // `issued` one higher than the table below it.
+    let active: Vec<&crate::domain::Invoice> =
+        invoices.iter().filter(|i| !i.is_superseded()).collect();
     InvoiceReport {
         rows,
-        draft: invoices
+        draft: active
             .iter()
             .filter(|i| i.status == InvoiceStatus::Draft)
             .count(),
-        issued: invoices
+        issued: active
             .iter()
             .filter(|i| i.status == InvoiceStatus::Issued)
             .count(),
-        paid: invoices
+        paid: active
             .iter()
             .filter(|i| i.status == InvoiceStatus::Paid)
             .count(),
-        overdue: invoices
+        overdue: active
             .iter()
             .filter(|i| {
                 i.status.is_open() && i.balance_minor() > 0 && i.due_date.is_some_and(|d| d < to)
             })
             .count(),
         revenue_by_currency: {
+            // Drafts are excluded here — the panel bills off this figure, and a
+            // draft is not paid work.
             let mut m: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-            for i in invoices.iter().filter(|i| i.status != InvoiceStatus::Draft) {
+            for i in active.iter().filter(|i| i.status != InvoiceStatus::Draft) {
                 let e = m.entry(i.currency.0.clone()).or_insert(0);
                 *e = e.saturating_add(i.total_minor);
             }
             m
         },
-        partly_paid: invoices
+        partly_paid: active
             .iter()
             .filter(|i| i.status == InvoiceStatus::PartlyPaid)
             .count(),
-        written_off: invoices
+        written_off: active
             .iter()
             .filter(|i| i.status == InvoiceStatus::WrittenOff)
             .count(),

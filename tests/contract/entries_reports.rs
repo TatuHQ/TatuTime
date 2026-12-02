@@ -647,7 +647,7 @@ async fn invoice_report_and_export() {
     let (s, rep) = json_req(
         &app,
         "GET",
-        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
         None,
     )
     .await;
@@ -749,7 +749,7 @@ async fn reports_partition_by_currency_and_never_sum_cents_across_it() {
     let (_s, rep) = json_req(
         &app,
         "GET",
-        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
         None,
     )
     .await;
@@ -848,7 +848,7 @@ async fn invoice_report_gains_paid_and_balance_columns() {
     let (s, rep) = json_req(
         &app,
         "GET",
-        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
         None,
     )
     .await;
@@ -1189,4 +1189,128 @@ async fn archived_days_read_through_the_entries_api() {
     assert_eq!(s_missing, StatusCode::NOT_FOUND);
     let (s_bad, body) = json_req(&app, "GET", "/api/entries?date=not-a-date", None).await;
     assert_eq!(s_bad, StatusCode::BAD_REQUEST, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// #514 — the privacy rule of every report panel (a member sees only their own
+// rows, issue #140) plus the money invariants the panels render (#186: money
+// never sums across currencies; #511: a revised invoice is counted once).
+// Until now the report suite ran as an admin with one EUR customer, so none of
+// this had a witness.
+
+#[tokio::test]
+async fn invoice_report_splits_one_customers_money_by_currency() {
+    // #186's rule has no witness today: one customer can hold invoices in
+    // different currencies, and every figure — row revenue, the map, the
+    // per-row counts — has to stay per currency.
+    let (app, _d) = app().await;
+    let customer = new_customer(&app, "Multicurrency", "EUR", 6000).await;
+    let cid = customer["id"].as_str().unwrap();
+
+    let (_s, eur) = json_req(
+        &app,
+        "POST",
+        "/api/invoices/manual",
+        Some(json!({"customer_id":cid,
+          "lines":[{"description":"EUR work","item_kind":"service","quantity_hundredths":100,"unit_price_minor":10000}]})),
+    )
+    .await;
+    let (_s, usd) = json_req(
+        &app,
+        "POST",
+        "/api/invoices/manual",
+        Some(json!({"customer_id":cid,"currency":"USD",
+          "lines":[{"description":"USD work","item_kind":"service","quantity_hundredths":100,"unit_price_minor":15000}]})),
+    )
+    .await;
+    for id in [eur["id"].as_str().unwrap(), usd["id"].as_str().unwrap()] {
+        let (s, issued) = json_req(&app, "POST", &format!("/api/invoices/{id}/issue"), None).await;
+        assert_eq!(s, StatusCode::OK, "{issued}");
+    }
+
+    let (_s, rep) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+    )
+    .await;
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "one row per currency, got {rows:?}");
+    let eur_row = rows.iter().find(|r| r["currency"] == "EUR").unwrap();
+    let usd_row = rows.iter().find(|r| r["currency"] == "USD").unwrap();
+    assert_eq!(eur_row["revenue_minor"], 10000, "EUR cents stay EUR");
+    assert_eq!(
+        usd_row["revenue_minor"], 15000,
+        "USD cents never join the EUR row"
+    );
+    assert_eq!(eur_row["invoices"], 1);
+    assert_eq!(usd_row["invoices"], 1);
+    assert_eq!(rep["revenue_by_currency"]["EUR"], 10000);
+    assert_eq!(rep["revenue_by_currency"]["USD"], 15000);
+    assert_eq!(rep["issued"], 2);
+}
+
+#[tokio::test]
+async fn invoice_report_counts_a_revised_invoice_once() {
+    // #511: the panel read `status != Draft`, which kept the superseded original
+    // as well as its revision, so the revenue card double-counted (the table
+    // below it showed one row) and `issued` counted the pair twice. The whole
+    // register carries the revised figure, once.
+    let (app, _d) = app().await;
+    let customer = new_customer(&app, "Corrections", "EUR", 6000).await;
+    let cid = customer["id"].as_str().unwrap();
+    let (_s, original) = json_req(
+        &app,
+        "POST",
+        "/api/invoices/manual",
+        Some(json!({"customer_id":cid,
+          "lines":[{"description":"Work","item_kind":"service","quantity_hundredths":100,"unit_price_minor":10000}]})),
+    )
+    .await;
+    let original_id = original["id"].as_str().unwrap().to_string();
+    json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{original_id}/issue"),
+        None,
+    )
+    .await;
+
+    let (_s, revision) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{original_id}/revise"),
+        Some(json!({
+            "lines": [{"kind": "fixed", "date": "2026-10-02", "note": "Corrected work",
+                       "item_kind": "service", "quantity_hundredths": 100,
+                       "unit_price_minor": 12000, "amount_minor": 12000}],
+            "status": "issued",
+        })),
+    )
+    .await;
+    assert_eq!(
+        revision["total_minor"], 12000,
+        "the revision carries the corrected figure"
+    );
+
+    let (_s, rep) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+    )
+    .await;
+    assert_eq!(
+        rep["revenue_by_currency"]["EUR"], 12000,
+        "revised figure, counted once"
+    );
+    assert_eq!(
+        rep["issued"], 1,
+        "the superseded original is not a second issued invoice"
+    );
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["invoices"], 1);
+    assert_eq!(rows[0]["revenue_minor"], 12000);
 }
