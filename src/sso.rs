@@ -9,6 +9,29 @@
 //! checks the assertion digest the way a deployment would check the XML signature
 //! against the pinned certificate, with the full XML-DSig stack deliberately not
 //! vendored.
+//!
+//! ## Trust model (#508)
+//!
+//! A verified assertion must be *for us*, *from the configured issuer*, *inside
+//! its validity window* and *not seen before*:
+//!
+//! - **Signature** — HMAC-SHA256 with a key that only this deployment and the
+//!   IdP share. The key is `sso.signing_key` (`TATU_SSO_SIGNING_KEY`); the OAuth
+//!   *client secret* is a shared credential for every component that performs
+//!   the code exchange, so it may only be used as a signing key in test mode and
+//!   is refused outright when `TATU_ENV=production` (boot fails with a message
+//!   naming the remedy).
+//! - **Issuer** (`iss`) and **audience** (`aud`) — a token minted for another
+//!   service, or by another issuer, is rejected even with a valid signature.
+//! - **Window** (`exp`, `nbf`) — checked with a 60 s clock skew, so a
+//!   clock-drifted issuer still works and an expired token never does.
+//! - **Replay** — a bounded cache of seen token ids (or `sub`+exp when an IdP
+//!   omits `jti`) rejects a re-delivered token for its whole lifetime. SAML
+//!   assertions are keyed by their assertion id the same way.
+//!
+//! The SAML adapter is a statement-level stub: it models the checks an XML-DSig
+//! verifier would perform (audience, window, assertion-id replay) without
+//! vendoring the XML stack.
 
 use base64::Engine;
 use hmac::{Hmac, KeyInit, Mac};
@@ -32,6 +55,62 @@ pub enum SsoError {
     Inactive,
     #[error("email domain is not allowed for this organisation")]
     DomainNotAllowed,
+    #[error("assertion issuer is not trusted")]
+    BadIssuer,
+    #[error("assertion audience does not name this deployment")]
+    BadAudience,
+    #[error("assertion is not valid yet")]
+    NotYetValid,
+    #[error("assertion has already been presented")]
+    Replayed,
+}
+
+/// A configuration that must not boot (#508).
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum SsoConfigError {
+    #[error(
+        "SSO is configured with the OAuth client secret as its signing key, which is \
+test-mode only and refused when TATU_ENV=production. Set a dedicated \
+sso.signing_key / TATU_SSO_SIGNING_KEY (shared with the IdP, never with the \
+code-exchange components), or remove the SSO configuration."
+    )]
+    SharedSecretInProduction,
+}
+
+/// Clock skew tolerated on `exp`/`nbf`/`NotOnOrAfter` (#508).
+pub const CLOCK_SKEW_SECS: i64 = 60;
+/// Upper bound on cached token ids. Tokens expire within minutes, so the live
+/// set is small; the cap keeps a hostile token stream from growing memory.
+const REPLAY_LIMIT: usize = 4096;
+
+/// Bounded, time-pruned set of already-accepted assertion ids (#508).
+#[derive(Default)]
+struct ReplayCache {
+    seen: std::sync::Mutex<std::collections::HashMap<String, i64>>,
+}
+
+impl ReplayCache {
+    /// Records `key` as used until `expires_at`; false when it was already there.
+    fn accept(&self, key: &str, expires_at: i64, now: i64) -> bool {
+        let mut seen = match self.seen.lock() {
+            Ok(seen) => seen,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        seen.retain(|_, expires| *expires > now);
+        if seen.contains_key(key) {
+            return false;
+        }
+        if seen.len() >= REPLAY_LIMIT
+            && let Some(oldest) = seen
+                .iter()
+                .min_by_key(|(_, expires)| **expires)
+                .map(|(k, _)| k.clone())
+        {
+            seen.remove(&oldest);
+        }
+        seen.insert(key.to_owned(), expires_at);
+        true
+    }
 }
 
 /// A verified external identity, ready for just-in-time provisioning (#19).
@@ -75,8 +154,12 @@ fn domain_ok(allow: &[String], email: &str) -> bool {
 /// would swap the HMAC for RS256 + JWKS behind this same port).
 pub struct SignedTokenIdp {
     issuer: String,
+    /// Who the token must be addressed to (#508). Defaults to the issuer name;
+    /// an OIDC deployment sets `oidc.audience` / `TATU_OIDC_AUDIENCE`.
+    audience: String,
     secret: String,
     allowed_domains: Vec<String>,
+    replay: ReplayCache,
     now_fn: Box<dyn Fn() -> Timestamp + Send + Sync>,
 }
 
@@ -87,12 +170,22 @@ impl SignedTokenIdp {
         secret: impl Into<String>,
         allowed_domains: Vec<String>,
     ) -> Self {
+        let issuer = issuer.into();
         Self {
-            issuer: issuer.into(),
+            audience: issuer.clone(),
+            issuer,
             secret: secret.into(),
             allowed_domains,
+            replay: ReplayCache::default(),
             now_fn: Box::new(Timestamp::now),
         }
+    }
+
+    /// The audience this deployment answers to (#508).
+    #[must_use]
+    pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = audience.into();
+        self
     }
 
     /// Test hook: deterministic clock for expiry behaviour.
@@ -103,19 +196,30 @@ impl SignedTokenIdp {
     }
 
     /// Builds a signed assertion (used by the stub Idp in tests + demo tool).
+    /// `iss`, `aud` and (when unset) `iat`/`jti` are filled from the adapter, so
+    /// an issued token always satisfies the checks `verify` enforces.
     #[must_use]
     pub fn issue(&self, claims: &TokenClaims) -> String {
+        let mut claims = claims.clone();
+        claims.iss = self.issuer.clone();
+        claims.aud = self.audience.clone();
+        if claims.iat == 0 {
+            claims.iat = (self.now_fn)().as_second();
+        }
+        if claims.jti.is_empty() {
+            claims.jti = uuid::Uuid::new_v4().to_string();
+        }
         let header = b64(&serde_json::to_vec(
             &serde_json::json!({"alg": "HS256", "iss": self.issuer}),
         )
         .unwrap_or_default());
-        let payload = b64(&serde_json::to_vec(claims).unwrap_or_default());
+        let payload = b64(&serde_json::to_vec(&claims).unwrap_or_default());
         let sig = sign(&self.secret, &format!("{header}.{payload}"));
         format!("{header}.{payload}.{sig}")
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenClaims {
     pub sub: String,
     pub email: String,
@@ -125,6 +229,21 @@ pub struct TokenClaims {
     pub groups: Vec<String>,
     /// Expiry as a unix timestamp (seconds).
     pub exp: i64,
+    /// Audience (#508): the deployment this token was minted for.
+    #[serde(default)]
+    pub aud: String,
+    /// Issuer (#508).
+    #[serde(default)]
+    pub iss: String,
+    /// Issued-at, unix seconds (the replay fallback key when `jti` is absent).
+    #[serde(default)]
+    pub iat: i64,
+    /// Not-before, unix seconds; 0 means "no lower bound".
+    #[serde(default)]
+    pub nbf: i64,
+    /// Unique token id: the replay-cache key.
+    #[serde(default)]
+    pub jti: String,
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -172,12 +291,38 @@ impl IdentityProvider for SignedTokenIdp {
         }
         let claims: TokenClaims =
             serde_json::from_slice(&unb64(parts[1])?).map_err(|_| SsoError::BadAssertion)?;
-        if claims.exp < (self.now_fn)().as_second() {
+        // A valid signature proves *who* signed, not *what for* (#508): the
+        // issuer and audience bind the token to this deployment, the window
+        // bounds its life, and the replay cache makes it single-use.
+        if claims.iss != self.issuer {
+            return Err(SsoError::BadIssuer);
+        }
+        if claims.aud != self.audience {
+            return Err(SsoError::BadAudience);
+        }
+        let now = (self.now_fn)().as_second();
+        if claims.nbf != 0 && claims.nbf > now + CLOCK_SKEW_SECS {
+            return Err(SsoError::NotYetValid);
+        }
+        if claims.exp + CLOCK_SKEW_SECS < now {
             return Err(SsoError::Expired);
         }
         let email = crate::auth::normalise_email(&claims.email).ok_or(SsoError::NoEmail)?;
         if !domain_ok(&self.allowed_domains, &email) {
             return Err(SsoError::DomainNotAllowed);
+        }
+        let replay_key = if claims.jti.is_empty() {
+            // An IdP without `jti` still gets replay protection: the same
+            // subject/expiry pair can only be presented once.
+            format!("{}:{}", claims.sub, claims.exp)
+        } else {
+            claims.jti.clone()
+        };
+        if !self
+            .replay
+            .accept(&replay_key, claims.exp + CLOCK_SKEW_SECS, now)
+        {
+            return Err(SsoError::Replayed);
         }
         Ok(Identity {
             email,
@@ -202,8 +347,12 @@ impl IdentityProvider for SignedTokenIdp {
 /// endpoints do not change.
 pub struct SamlIdp {
     issuer: String,
+    /// The SP entity id the assertion's audience restriction must name (#508).
+    audience: String,
     signing_secret: String,
     allowed_domains: Vec<String>,
+    replay: ReplayCache,
+    now_fn: Box<dyn Fn() -> Timestamp + Send + Sync>,
 }
 
 impl SamlIdp {
@@ -213,11 +362,29 @@ impl SamlIdp {
         signing_secret: impl Into<String>,
         allowed_domains: Vec<String>,
     ) -> Self {
+        let issuer = issuer.into();
         Self {
-            issuer: issuer.into(),
+            audience: issuer.clone(),
+            issuer,
             signing_secret: signing_secret.into(),
             allowed_domains,
+            replay: ReplayCache::default(),
+            now_fn: Box::new(Timestamp::now),
         }
+    }
+
+    /// The SP entity id this adapter answers to (#508).
+    #[must_use]
+    pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = audience.into();
+        self
+    }
+
+    /// Test hook: deterministic clock for the validity window.
+    #[must_use]
+    pub fn with_clock(mut self, now_fn: impl Fn() -> Timestamp + Send + Sync + 'static) -> Self {
+        self.now_fn = Box::new(now_fn);
+        self
     }
 
     /// Digests the assertion statement the way the stub Idp signs it.
@@ -237,6 +404,15 @@ struct SamlStatement {
     groups: Vec<String>,
     #[serde(rename = "NotOnOrAfter")]
     not_on_or_after: i64,
+    /// Assertion id (`ID="..."` on the real `<Assertion>`): the replay key.
+    #[serde(rename = "AssertionID", default)]
+    assertion_id: String,
+    /// `<AudienceRestriction>` value (#508).
+    #[serde(default)]
+    audience: String,
+    /// `NotBefore`, unix seconds; 0 means "no lower bound".
+    #[serde(rename = "NotBefore", default)]
+    not_before: i64,
 }
 
 impl IdentityProvider for SamlIdp {
@@ -257,12 +433,34 @@ impl IdentityProvider for SamlIdp {
         }
         let s: SamlStatement =
             serde_json::from_str(&statement).map_err(|_| SsoError::BadAssertion)?;
-        if s.not_on_or_after < Timestamp::now().as_second() {
+        // Same four checks as the token adapter (#508): audience, window,
+        // replay. The signature alone never decides.
+        if s.audience != self.audience {
+            return Err(SsoError::BadAudience);
+        }
+        let now = (self.now_fn)().as_second();
+        if s.not_before != 0 && s.not_before > now + CLOCK_SKEW_SECS {
+            return Err(SsoError::NotYetValid);
+        }
+        if s.not_on_or_after + CLOCK_SKEW_SECS < now {
             return Err(SsoError::Expired);
         }
         let email = crate::auth::normalise_email(&s.name_id).ok_or(SsoError::NoEmail)?;
         if !domain_ok(&self.allowed_domains, &email) {
             return Err(SsoError::DomainNotAllowed);
+        }
+        let replay_key = if s.assertion_id.is_empty() {
+            // No assertion id: the identity plus its window still identifies a
+            // single-use assertion.
+            format!("{}:{}", s.name_id, s.not_on_or_after)
+        } else {
+            s.assertion_id.clone()
+        };
+        if !self
+            .replay
+            .accept(&replay_key, s.not_on_or_after + CLOCK_SKEW_SECS, now)
+        {
+            return Err(SsoError::Replayed);
         }
         Ok(Identity {
             email,
@@ -285,13 +483,16 @@ impl crate::providers::NamedProvider for dyn IdentityProvider {
     }
 }
 
-/// Builds the registry from vault/env. Entra/Okta share the OIDC-style
-/// secret key; the SAML adapter needs a pinned certificate fingerprint.
-#[must_use]
-pub fn registry_from_vault(
+/// Builds the registry from vault/env, refusing the configurations that must
+/// not run in production (#508). `production` is `TATU_ENV=production`.
+///
+/// Kept separate from [`registry_from_vault`] so the refusal is testable
+/// without mutating the process environment.
+pub fn build_registry(
     vault: Option<&crate::vault::SecretVault>,
     cfg: &crate::appconfig::AppConfig,
-) -> SsoRegistry {
+    production: bool,
+) -> Result<SsoRegistry, SsoConfigError> {
     let get = |key: &str, env: &str| -> Option<String> {
         crate::providers::resolve_secret(vault, key, env)
     };
@@ -340,16 +541,33 @@ pub fn registry_from_vault(
                  vault key 'sso.allowed_domains'."
             );
         }
-        return SsoRegistry::new(providers);
+        return Ok(SsoRegistry::new(providers));
     }
 
+    // #508: the signing key must be dedicated. The OAuth client secret is
+    // shared with every component that performs the code exchange, so it is a
+    // test-mode shortcut only — and in production it is a boot failure, not a
+    // warning, because a warning is exactly what a deployment never reads.
+    let signing_key = get("sso.signing_key", "TATU_SSO_SIGNING_KEY");
+    let oidc_secret = match (signing_key, oidc_secret) {
+        (Some(key), _) => Some(key),
+        (None, Some(secret)) => {
+            if production {
+                return Err(SsoConfigError::SharedSecretInProduction);
+            }
+            tracing::warn!(
+                "SSO is signing tokens with the OAuth client secret (test mode). Set                  TATU_SSO_SIGNING_KEY (or the vault key sso.signing_key) to a dedicated                  key shared with the IdP before deploying this installation."
+            );
+            Some(secret)
+        }
+        (None, None) => None,
+    };
     if let Some(secret) = oidc_secret {
         let issuer = get("oidc.issuer", "TATU_OIDC_ISSUER").unwrap_or_else(|| "oidc".to_string());
-        providers.push(std::sync::Arc::new(SignedTokenIdp::new(
-            issuer,
-            secret,
-            allowed.clone(),
-        )));
+        let audience = get("oidc.audience", "TATU_OIDC_AUDIENCE").unwrap_or_else(|| issuer.clone());
+        providers.push(std::sync::Arc::new(
+            SignedTokenIdp::new(issuer, secret, allowed.clone()).with_audience(audience),
+        ));
     }
     if saml_fingerprint.is_some() {
         // A2 fail-closed: a public fingerprint alone does NOT enable SAML.
@@ -357,7 +575,11 @@ pub fn registry_from_vault(
             Some(secret) => {
                 let issuer =
                     get("saml.issuer", "TATU_SAML_ISSUER").unwrap_or_else(|| "saml".to_string());
-                providers.push(std::sync::Arc::new(SamlIdp::new(issuer, secret, allowed)));
+                let audience =
+                    get("saml.audience", "TATU_SAML_AUDIENCE").unwrap_or_else(|| issuer.clone());
+                providers.push(std::sync::Arc::new(
+                    SamlIdp::new(issuer, secret, allowed).with_audience(audience),
+                ));
             }
             None => tracing::error!(
                 "SAML fingerprint configured but no saml.signing_secret — SAML login \
@@ -365,7 +587,24 @@ pub fn registry_from_vault(
             ),
         }
     }
-    SsoRegistry::new(providers)
+    Ok(SsoRegistry::new(providers))
+}
+
+/// Builds the registry from vault/env. Entra/Okta share the OIDC-style secret
+/// key; the SAML adapter needs a pinned certificate fingerprint. A production
+/// deployment that has no dedicated SSO signing key fails at boot (#508) — the
+/// refusal is deliberate: silently disabling SSO would leave the login screen
+/// advertising a provider that can only reject, and silently keeping the shared
+/// secret is the vulnerability itself.
+#[must_use]
+pub fn registry_from_vault(
+    vault: Option<&crate::vault::SecretVault>,
+    cfg: &crate::appconfig::AppConfig,
+) -> SsoRegistry {
+    let production = std::env::var("TATU_ENV").as_deref() == Ok("production");
+    build_registry(vault, cfg, production).unwrap_or_else(|error| {
+        panic!("refusing to start: {error}");
+    })
 }
 
 /// #19 role mapping: SSO groups decide the role. Admin membership is
@@ -391,6 +630,7 @@ mod tests {
             name: "Alice".into(),
             groups: vec!["timesheet-admins".into()],
             exp: 1_000_600,
+            ..Default::default()
         };
         let token = idp.issue(&claims);
         let id = idp.verify(&token, "").unwrap();
@@ -433,41 +673,184 @@ mod tests {
     }
 
     #[test]
-    fn saml_assertion_verified_and_domain_gated() {
+    fn saml_assertion_is_audience_bound_windowed_and_single_use() {
+        // #508: the stub verifier models what an XML-DSig deployment checks —
+        // audience restriction, validity window and assertion-id replay — so a
+        // captured assertion cannot be replayed hours later.
+        let now = 1_000_000;
         let idp = SamlIdp::new(
             "entra",
             "shared-deployment-secret",
             vec!["contoso.test".into()],
-        );
-        let statement = serde_json::json!({
-            "NameID": "dana@contoso.test",
-            "display_name": "Dana",
-            "groups": ["engineering"],
-            "NotOnOrAfter": Timestamp::now().as_second() + 300,
-        })
-        .to_string();
-        let payload = b64(statement.as_bytes());
-        let sig = idp.sign_statement(&statement);
-        let id = idp.verify(&payload, &sig).unwrap();
+        )
+        .with_audience("tatutime-sp")
+        .with_clock(move || jiff::Timestamp::new(now, 0).unwrap());
+        let assertion = |id: &str, audience: &str, offsets: (i64, i64)| {
+            serde_json::json!({
+                "NameID": "dana@contoso.test",
+                "display_name": "Dana",
+                "groups": ["engineering"],
+                "NotBefore": now + offsets.0,
+                "NotOnOrAfter": now + offsets.1,
+                "AssertionID": id,
+                "audience": audience,
+            })
+            .to_string()
+        };
+        let sign_and_verify = |statement: &str| {
+            idp.verify(&b64(statement.as_bytes()), &idp.sign_statement(statement))
+        };
+
+        let good = assertion("assertion-1", "tatutime-sp", (0, 300));
+        let id = sign_and_verify(&good).unwrap();
         assert_eq!(id.email, "dana@contoso.test");
         assert_eq!(id.name, "Dana");
 
-        // Wrong signature rejected.
+        // The same assertion again is a replay.
+        assert!(matches!(sign_and_verify(&good), Err(SsoError::Replayed)));
+
+        // Wrong signature.
         assert!(matches!(
-            idp.verify(&payload, "bogus"),
+            idp.verify(&b64(good.as_bytes()), "bogus"),
             Err(SsoError::BadSignature)
         ));
-        // Foreign domain rejected.
+        // Minted for another service.
+        assert!(matches!(
+            sign_and_verify(&assertion("assertion-2", "other-sp", (0, 300))),
+            Err(SsoError::BadAudience)
+        ));
+        // Expired and not-yet-valid.
+        assert!(matches!(
+            sign_and_verify(&assertion("assertion-3", "tatutime-sp", (-600, -120))),
+            Err(SsoError::Expired)
+        ));
+        assert!(matches!(
+            sign_and_verify(&assertion("assertion-4", "tatutime-sp", (600, 900))),
+            Err(SsoError::NotYetValid)
+        ));
+        // Foreign domain rejected even with a valid signature.
         let bad = serde_json::json!({
             "NameID": "eve@phish.example",
-            "NotOnOrAfter": Timestamp::now().as_second() + 300,
+            "NotOnOrAfter": now + 300,
+            "AssertionID": "assertion-5",
+            "audience": "tatutime-sp",
         })
         .to_string();
-        let payload2 = b64(bad.as_bytes());
-        let sig2 = idp.sign_statement(&bad);
         assert!(matches!(
-            idp.verify(&payload2, &sig2),
+            sign_and_verify(&bad),
             Err(SsoError::DomainNotAllowed)
+        ));
+    }
+
+    #[test]
+    fn signed_tokens_are_audience_issuer_window_and_replay_bound() {
+        // #508: the signature proves who signed; these bind the token to this
+        // deployment, to a lifetime, and to a single use.
+        let now = 1_000_000;
+        let idp = SignedTokenIdp::new("okta", "test-secret", vec!["tatutime.test".into()])
+            .with_audience("tatutime")
+            .with_clock(move || jiff::Timestamp::new(now, 0).unwrap());
+        let base = TokenClaims {
+            sub: "u1".into(),
+            email: "alice@tatutime.test".into(),
+            exp: now + 300,
+            ..Default::default()
+        };
+
+        let token = idp.issue(&base);
+        assert!(idp.verify(&token, "").is_ok());
+        // The same assertion again is a replay.
+        assert!(matches!(idp.verify(&token, ""), Err(SsoError::Replayed)));
+
+        // Minted for another service, with a valid signature.
+        let other_audience =
+            SignedTokenIdp::new("okta", "test-secret", vec!["tatutime.test".into()])
+                .with_audience("another-sp")
+                .with_clock(move || jiff::Timestamp::new(now, 0).unwrap());
+        assert!(matches!(
+            idp.verify(&other_audience.issue(&base), ""),
+            Err(SsoError::BadAudience)
+        ));
+
+        // Minted by another issuer, for this audience.
+        let other_issuer = SignedTokenIdp::new("evil", "test-secret", vec!["tatutime.test".into()])
+            .with_audience("tatutime")
+            .with_clock(move || jiff::Timestamp::new(now, 0).unwrap());
+        assert!(matches!(
+            idp.verify(&other_issuer.issue(&base), ""),
+            Err(SsoError::BadIssuer)
+        ));
+
+        // Expired (past the clock skew) and not yet valid.
+        let expired = TokenClaims {
+            exp: now - CLOCK_SKEW_SECS - 1,
+            ..base.clone()
+        };
+        assert!(matches!(
+            idp.verify(&idp.issue(&expired), ""),
+            Err(SsoError::Expired)
+        ));
+        let future = TokenClaims {
+            nbf: now + CLOCK_SKEW_SECS + 1,
+            ..base.clone()
+        };
+        assert!(matches!(
+            idp.verify(&idp.issue(&future), ""),
+            Err(SsoError::NotYetValid)
+        ));
+        // Inside the skew, both edges still pass.
+        let within_skew = TokenClaims {
+            exp: now - 1,
+            nbf: now + 1,
+            ..base
+        };
+        assert!(idp.verify(&idp.issue(&within_skew), "").is_ok());
+    }
+
+    #[test]
+    fn a_dedicated_signing_key_is_required_in_production() {
+        // #508: the OAuth client secret is shared with every code-exchange
+        // component, so it is a test-mode key. Production refuses to boot on it.
+        let dir = tempfile::tempdir().unwrap();
+        let vault =
+            crate::vault::SecretVault::open(dir.path(), Some("0123456789abcdef0123456789abcdef"))
+                .unwrap()
+                .unwrap();
+        vault
+            .put("oidc.client_secret", "shared-client-secret")
+            .unwrap();
+        vault.put("sso.allowed_domains", "tatutime.test").unwrap();
+        let cfg = crate::appconfig::AppConfig::empty();
+
+        assert!(
+            build_registry(Some(&vault), &cfg, false).unwrap().enabled(),
+            "outside production the shared secret is accepted (with a warning)"
+        );
+        let refused = match build_registry(Some(&vault), &cfg, true) {
+            Ok(_) => panic!("a production boot on the shared secret must be refused"),
+            Err(error) => error,
+        };
+        assert_eq!(refused, SsoConfigError::SharedSecretInProduction);
+
+        // A dedicated key makes the same configuration production-ready, and a
+        // token minted with the *client secret* no longer verifies.
+        vault
+            .put("sso.signing_key", "dedicated-signing-key")
+            .unwrap();
+        let registry = build_registry(Some(&vault), &cfg, true).unwrap();
+        let provider = registry.get("oidc").expect("oidc provider");
+        let forged =
+            SignedTokenIdp::new("oidc", "shared-client-secret", vec!["tatutime.test".into()]);
+        let claims = TokenClaims {
+            sub: "attacker".into(),
+            email: "attacker@tatutime.test".into(),
+            groups: vec!["timesheet-admins".into()],
+            exp: Timestamp::now().as_second() + 300,
+            ..Default::default()
+        };
+        assert!(matches!(
+            provider.verify(&forged.issue(&claims), ""),
+            Err(SsoError::BadSignature)
         ));
     }
 
@@ -499,6 +882,7 @@ mod tests {
             name: "Alice".into(),
             groups: vec![],
             exp: Timestamp::now().as_second() + 300,
+            ..Default::default()
         };
         assert!(matches!(
             deny_all.verify(&deny_all.issue(&claims), ""),

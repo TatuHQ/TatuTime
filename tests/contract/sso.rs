@@ -63,6 +63,7 @@ async fn sso_jit_provisions_and_logs_in() {
         name: "New Bie".into(),
         groups: vec![],
         exp: jiff::Timestamp::now().as_second() + 300,
+        ..Default::default()
     };
     let token = idp.issue(&claims);
     let (s1, user, _) = raw(
@@ -77,13 +78,27 @@ async fn sso_jit_provisions_and_logs_in() {
     assert_eq!(user["email"], "newbie@tatutime.test");
     assert_eq!(user["role"], "member");
 
-    // The session cookie works like a local one.
+    // #508: the same assertion cannot be presented twice — a captured token is
+    // single-use for its whole lifetime.
+    let (replay, replay_body, _) = raw(
+        &router,
+        "POST",
+        "/api/auth/sso/assertion",
+        Some(json!({"provider":"okta-test","payload":token,"signature":""})),
+        None,
+    )
+    .await;
+    assert_eq!(replay, StatusCode::UNAUTHORIZED, "{replay_body}");
+    assert_eq!(replay_body["error"]["code"], "sso_invalid");
+
+    // The session cookie works like a local one (fresh assertion, same user).
+    let token2 = idp.issue(&claims);
     let cookie = {
         let (_s, _b, c) = raw(
             &router,
             "POST",
             "/api/auth/sso/assertion",
-            Some(json!({"provider":"okta-test","payload":token,"signature":""})),
+            Some(json!({"provider":"okta-test","payload":token2,"signature":""})),
             None,
         )
         .await;
@@ -154,6 +169,7 @@ async fn sso_admin_group_setting_is_resolved_for_new_and_existing_users() {
         name: "Member".into(),
         groups,
         exp: jiff::Timestamp::now().as_second() + 300,
+        ..Default::default()
     };
 
     // First login provisions a member; the stored group mapping promotes the
@@ -222,6 +238,7 @@ async fn sso_empty_allowed_domains_denies_and_provisions_nothing() {
         name: "Intruder".into(),
         groups: vec![],
         exp: jiff::Timestamp::now().as_second() + 300,
+        ..Default::default()
     };
     let token = idp.issue(&claims);
     let (s1, body, _) = raw(
