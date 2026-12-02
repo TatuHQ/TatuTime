@@ -65,6 +65,13 @@ regexes = [
     # reviewed synthetic fixture that guards nothing; matched by exact value, so
     # no real credential can be allowed by it.
     '''smoke-pass-123456''',
+    # LOCAL (#517 review follow-up): the 32-byte synthetic vault key the SSO
+    # boot-refusal contract test minted when that test first landed. The test
+    # now uses the alphabet fixture (exempted by the stopwords above), but
+    # `gitleaks git` scans the whole history, so the value that is already
+    # committed stays allowlisted by exact value; nothing else can be allowed
+    # by it.
+    '''0123456789abcdef0123456789abcdef''',
     '''(?i)^true|false|null$''',
     '''^(?i:a+|b+|c+|d+|e+|f+|g+|h+|i+|j+|k+|l+|m+|n+|o+|p+|q+|r+|s+|t+|u+|v+|w+|x+|y+|z+|\*+|\.+)$''',
     '''^\$(?:\d+|{\d+})$''',
