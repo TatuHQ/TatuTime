@@ -1314,3 +1314,142 @@ async fn invoice_report_counts_a_revised_invoice_once() {
     assert_eq!(rows[0]["invoices"], 1);
     assert_eq!(rows[0]["revenue_minor"], 12000);
 }
+#[tokio::test]
+async fn report_panels_show_a_member_only_their_own_rows() {
+    let (app, _d) = app().await;
+    let acme = new_customer(&app, "Acme", "EUR", 6000).await;
+    let globex = new_customer(&app, "Globex", "EUR", 7000).await;
+    new_project(&app, acme["id"].as_str().unwrap(), "ALPHA", json!({})).await;
+    new_project(&app, globex["id"].as_str().unwrap(), "OMEGA", json!({})).await;
+
+    for (email, name) in [
+        ("alice@t.local", "AliceOfRecords"),
+        ("dana@t.local", "DanaPlots"),
+    ] {
+        let (s_user, body) = json_req(
+            &app,
+            "POST",
+            "/api/users",
+            Some(
+                json!({"name": name, "email": email, "password": "memberpass1", "role": "member"}),
+            ),
+        )
+        .await;
+        assert_eq!(s_user, StatusCode::CREATED, "{body}");
+    }
+    let alice = login_cookie(&app.router, "alice@t.local", "memberpass1").await;
+    let dana = login_cookie(&app.router, "dana@t.local", "memberpass1").await;
+
+    // Each member books a day against a different customer. Entries belong to
+    // whoever booked them (#140), which is what the panels filter on.
+    let (s_alice, mine, _) = raw(
+        &app.router,
+        "POST",
+        "/api/entries",
+        Some(entry_body(
+            acme["id"].as_str().unwrap(),
+            "ALPHA",
+            json!(3),
+            "2026-10-02",
+        )),
+        Some(&alice),
+    )
+    .await;
+    assert_eq!(s_alice, StatusCode::CREATED, "{mine}");
+    let (s_dana, theirs, _) = raw(
+        &app.router,
+        "POST",
+        "/api/entries",
+        Some(entry_body(
+            globex["id"].as_str().unwrap(),
+            "OMEGA",
+            json!(4),
+            "2026-10-03",
+        )),
+        Some(&dana),
+    )
+    .await;
+    assert_eq!(s_dana, StatusCode::CREATED, "{theirs}");
+    let theirs_id = theirs["id"].as_str().unwrap().to_string();
+
+    // The panels are the privacy surface: Alice never sees Globex, OMEGA or Dana's
+    // entry id — in any grouping, and not in the monthly/unbilled panels either.
+    // `expect` is what the panel must show Alice; the leaks are what must never
+    // appear anywhere in the payload, whatever the grouping.
+    for (path, expect) in [
+        ("/api/reports/summary?from=2026-10-01&to=2026-10-07", "Acme"),
+        (
+            "/api/reports/summary?from=2026-10-01&to=2026-10-07&group=project",
+            "ALPHA",
+        ),
+        (
+            "/api/reports/summary?from=2026-10-01&to=2026-10-07&group=person",
+            "Alice",
+        ),
+        ("/api/reports/monthly?from=2026-10-01&to=2026-10-31", "Acme"),
+        (
+            "/api/reports/unbilled?from=2026-10-01&to=2026-10-07",
+            "Acme",
+        ),
+    ] {
+        let (status, body, _) = raw(&app.router, "GET", path, None, Some(&alice)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let text = body.to_string();
+        assert!(
+            text.contains(expect),
+            "{path} must still show Alice's own work: {text}"
+        );
+        for leak in ["Globex", "OMEGA", theirs_id.as_str()] {
+            assert!(
+                !text.contains(leak),
+                "{path} leaked another member's data ({leak}): {text}"
+            );
+        }
+    }
+
+    // Dana sees the mirror image, not Alice's row.
+    let (_s, dana_view, _) = raw(
+        &app.router,
+        "GET",
+        "/api/reports/summary?from=2026-10-01&to=2026-10-07&group=project",
+        None,
+        Some(&dana),
+    )
+    .await;
+    let text = dana_view.to_string();
+    assert!(text.contains("OMEGA"), "{text}");
+    assert!(!text.contains("ALPHA"), "{text}");
+}
+
+#[tokio::test]
+async fn invoice_panels_never_show_a_member_the_whole_register() {
+    // Issue #514 claimed `/api/invoices/report`, `/summary` and `export.csv`
+    // answer a member with the whole register. They do not: all three live in
+    // the admin sub-router behind `require_admin` (router.rs). The handlers
+    // themselves carry no actor gate because the route layer already does —
+    // this test is the witness that the layer stays where it is.
+    let (app, _d) = app().await;
+    let alice = member_cookie(&app, "alice@t.local", "memberpass1").await;
+    for path in [
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        "/api/invoices/summary?from=2026-01-01&to=2026-12-31",
+        "/api/invoices/export.csv",
+    ] {
+        let (status, body, _) = raw(&app.router, "GET", path, None, Some(&alice)).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "member must not read {path}: {body}"
+        );
+    }
+    // An administrator still can: the gate is the role, not the panel.
+    let (status, _, _) = raw(
+        &app.router,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+        Some(&login_cookie(&app.router, ADMIN_EMAIL, ADMIN_PW).await),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
