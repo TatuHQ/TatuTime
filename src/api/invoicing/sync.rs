@@ -144,7 +144,13 @@ pub async fn sync_invoice(
             let currency = invoice.currency.0.clone();
             let reference = pending.2.clone();
             let (amount, paid_at, detail) = (pending.1, pending.3, pending.0.clone());
-            let key = crate::accounting::payment_key(push.name(), &invoice.number, &pending.0);
+            let key = crate::accounting::payment_key(
+                push.name(),
+                &invoice.number,
+                &pending.0,
+                pending.1,
+                &pending.2,
+            );
             let outcome = blocking("accounting push_payment", move || {
                 Ok(push.push_payment(&remote, amount, &currency, &reference, paid_at, &key))
             })
@@ -183,7 +189,13 @@ pub async fn sync_invoice(
                 let currency = invoice.currency.0.clone();
                 let reference = pending.2.clone();
                 let (amount, paid_at, detail) = (pending.1, pending.3, pending.0.clone());
-                let key = crate::accounting::payment_key(push.name(), &invoice.number, &pending.0);
+                let key = crate::accounting::payment_key(
+                    push.name(),
+                    &invoice.number,
+                    &pending.0,
+                    pending.1,
+                    &pending.2,
+                );
                 let outcome = blocking("accounting push_payment", move || {
                     Ok(push.push_payment(&remote_id, amount, &currency, &reference, paid_at, &key))
                 })

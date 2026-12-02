@@ -387,7 +387,13 @@ async fn a_payment_retry_carries_the_same_idempotency_key() {
     );
     assert_eq!(
         keys[0],
-        tatu_time::accounting::payment_key("qbo", &number, &payment_id),
+        tatu_time::accounting::payment_key(
+            "qbo",
+            &number,
+            &payment_id,
+            paid["payments"][0]["amount_minor"].as_u64().unwrap(),
+            paid["payments"][0]["reference"].as_str().unwrap(),
+        ),
         "the key is derived from the invoice number and the ledger payment id"
     );
 }

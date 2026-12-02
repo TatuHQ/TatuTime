@@ -120,8 +120,21 @@ pub fn invoice_key(provider: &str, number: &str) -> String {
 /// same `(invoice, payment)` always yields the same key, so a re-delivery after
 /// an ambiguous failure (remote accepted, local record lost) is deduped by the
 /// provider instead of posting the money twice.
-pub fn payment_key(provider: &str, number: &str, detail: &str) -> String {
-    let detail = if detail.is_empty() { "legacy" } else { detail };
+pub fn payment_key(
+    provider: &str,
+    number: &str,
+    detail: &str,
+    amount_minor: u64,
+    reference: &str,
+) -> String {
+    // An empty detail is a legacy payment collapsing the invoice total: the
+    // key must stay distinct per payment instead of sharing one "legacy"
+    // bucket — the amount and reference are the stable discriminator.
+    let detail = if detail.is_empty() {
+        format!("legacy-{amount_minor}-{reference}")
+    } else {
+        detail.to_string()
+    };
     format!("{provider}:{number}:payment:{detail}")
 }
 
@@ -523,7 +536,13 @@ impl crate::scheduler::Job for AccountingRetryJob {
                         invoice.paid_at.unwrap_or(now),
                     ),
                 };
-                let key = payment_key(provider.name(), &invoice.number, &rec.detail);
+                let key = payment_key(
+                    provider.name(),
+                    &invoice.number,
+                    &rec.detail,
+                    amount,
+                    &reference,
+                );
                 match provider.push_payment(
                     &invoice_rec.remote_id,
                     amount,
@@ -791,5 +810,25 @@ mod tests {
     fn idempotency_key_is_stable_per_invoice_and_provider() {
         assert_eq!(invoice_key("qbo", "INV-7"), "qbo:INV-7");
         assert_ne!(invoice_key("qbo", "INV-7"), invoice_key("xero", "INV-7"));
+    }
+
+    #[test]
+    fn legacy_empty_detail_payment_uses_amount_and_reference_as_discriminator() {
+        // #512 follow-up: every empty-detail payment on the same invoice must
+        // get a distinct key (amount + reference are the stable discriminator),
+        // never one shared "legacy" bucket — otherwise a re-delivery dedupes
+        // the wrong payment.
+        let k1 = payment_key("qbo", "INV-7", "", 100, "bank-transfer");
+        let k2 = payment_key("qbo", "INV-7", "", 200, "bank-transfer");
+        let k3 = payment_key("qbo", "INV-7", "real-id", 100, "bank-transfer");
+        assert_ne!(
+            k1, k2,
+            "empty detail for different amounts must not collide"
+        );
+        assert_ne!(
+            k1, k3,
+            "legacy bucket must never collide with a real payment"
+        );
+        assert_eq!(k1, payment_key("qbo", "INV-7", "", 100, "bank-transfer"));
     }
 }
