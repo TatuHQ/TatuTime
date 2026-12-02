@@ -813,16 +813,20 @@ pub fn invoice_report(
     // original is history, not an active document, so it sits out of the rows,
     // the status counts and the revenue map alike. Counting it too made a
     // revised invoice appear twice — double revenue on the panel's headline
-    // card, and `issued` one higher than the table below it.
-    let active: Vec<&crate::domain::Invoice> =
-        invoices.iter().filter(|i| !i.is_superseded()).collect();
+    // card, and `issued` one higher than the table below it. The in-range
+    // filter (#517) keeps every aggregate — rows and counts alike — inside
+    // the `[from, to]` window, matching the row loop below.
+    let active: Vec<&crate::domain::Invoice> = invoices
+        .iter()
+        .filter(|i| !i.is_superseded())
+        .filter(|i| i.period_to >= from && i.period_from <= to)
+        .collect();
     let mut rows: Vec<InvoiceReportRow> = Vec::new();
     for c in customers {
         let mine: Vec<&crate::domain::Invoice> = active
             .iter()
             .copied()
             .filter(|i| i.customer_id == c.id && i.status != InvoiceStatus::Draft)
-            .filter(|i| i.period_to >= from && i.period_from <= to)
             .collect();
         if mine.is_empty() {
             continue;
@@ -849,13 +853,6 @@ pub fn invoice_report(
         }
     }
     rows.sort_by_key(|r| std::cmp::Reverse(r.revenue_minor));
-    // One register rule for every aggregate in this report (#511): a superseded
-    // original is history, not an active document, so it sits out of the status
-    // counts, the revenue map and the rows alike. Counting it too made a revised
-    // invoice appear twice — double revenue on the panel's headline card and
-    // `issued` one higher than the table below it.
-    let active: Vec<&crate::domain::Invoice> =
-        invoices.iter().filter(|i| !i.is_superseded()).collect();
     InvoiceReport {
         rows,
         draft: active

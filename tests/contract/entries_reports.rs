@@ -1314,6 +1314,76 @@ async fn invoice_report_counts_a_revised_invoice_once() {
     assert_eq!(rows[0]["invoices"], 1);
     assert_eq!(rows[0]["revenue_minor"], 12000);
 }
+
+/// #517: the panel's headline card (`revenue_by_currency`) and the status
+/// counts are aggregates of the SAME register as the table. A full-year read
+/// followed by a narrow one must agree with the rows: an invoice whose period
+/// sits outside `[from, to]` leaves the revenue map and the counts too, never
+/// only the table.
+#[tokio::test]
+async fn invoice_report_aggregates_follow_the_requested_window() {
+    let (app, _d) = app().await;
+    let c = new_customer(&app, "TatuTime", "EUR", 6000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "P1", json!({"rate_minor": 6000})).await;
+    for (day, from, to) in [
+        ("2026-03-02", "2026-03-01", "2026-03-07"),
+        ("2026-10-02", "2026-10-01", "2026-10-07"),
+    ] {
+        json_req(
+            &app,
+            "POST",
+            "/api/entries",
+            Some(json!({"date":day,"customer_id":cid,"project_code":"P1","hours":3})),
+        )
+        .await;
+        let (_, inv) = json_req(
+            &app,
+            "POST",
+            "/api/invoices",
+            Some(json!({"customer_id":cid,"from":from,"to":to})),
+        )
+        .await;
+        json_req(
+            &app,
+            "POST",
+            &format!("/api/invoices/{}/issue", inv["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    }
+
+    let (s, narrow) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        narrow["rows"].as_array().unwrap().len(),
+        1,
+        "the table filters by the window"
+    );
+    assert_eq!(narrow["issued"], 1, "the status count matches the rows");
+    assert_eq!(
+        narrow["revenue_by_currency"]["EUR"], 18000,
+        "revenue counts only the in-window invoice (3h * 60)"
+    );
+
+    // The same store read over the whole year counts both.
+    let (_, full) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+    )
+    .await;
+    assert_eq!(full["issued"], 2);
+    assert_eq!(full["revenue_by_currency"]["EUR"], 36000);
+}
+
 #[tokio::test]
 async fn report_panels_show_a_member_only_their_own_rows() {
     let (app, _d) = app().await;
