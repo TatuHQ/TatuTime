@@ -22,6 +22,14 @@ on:
 permissions:
   contents: read
 
+# Two pushes to the same ref back to back (a fast follow-up, an amend) would
+# otherwise stack identical policy runs on the self-hosted runner. Only the
+# newest state of the branch matters for this gate, so the older run is
+# cancelled, the same shape as ci.yml.
+concurrency:
+  group: policy-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   policy:
     runs-on: [self-hosted, Linux, X64]
