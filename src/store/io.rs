@@ -104,8 +104,22 @@ impl Store {
         if !path.exists() {
             self.ensure_capacity::<T>()?;
         }
+        self.write_doc_locked(value)
+    }
+
+    /// The one write path for a document that lives in a lock-source
+    /// collection: atomic write, then drop the memoized lock snapshot (#255).
+    ///
+    /// The generation bump is the only thing that makes the cache correct when
+    /// the filesystem stamp does not move — a coarse-mtime filesystem, a
+    /// restored directory, or a write that lands in the same second as the
+    /// cached scan. Every invoice/submission/claim writer goes through here so
+    /// a new writer cannot forget it (#510: `create_invoice_revision` wrote
+    /// both documents and left the old snapshot saying "these entries are
+    /// free").
+    pub(super) fn write_doc_locked<T: Entity>(&self, value: &T) -> Result<(), StoreError> {
         std::fs::create_dir_all(self.doc_dir::<T>())?;
-        write_json(&path, value)?;
+        write_json(&self.doc_path::<T>(&value.id()), value)?;
         if matches!(T::DIR, "invoices" | "submissions" | "claims") {
             self.invalidate_lock_snapshot();
         }
