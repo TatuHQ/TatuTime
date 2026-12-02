@@ -19,6 +19,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   policy:
     runs-on: [self-hosted, Linux, X64]

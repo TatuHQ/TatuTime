@@ -11,9 +11,11 @@
 #   * upload-artifact -> dropped. If we want an SBOM it becomes a release asset
 #                        in release.yml, not a 90-day artifact nobody opens.
 #
-# The only moving inputs are two images, both built and hosted on this Forgejo:
-#   forge.ciurleo.com/tatuhq/rust-ci:1.100.0   (rustc, cargo-deny, node; asserts it matches rust-toolchain.toml)
-#   forge.ciurleo.com/tatuhq/ci-base:latest   (docker, trivy, gitleaks, actionlint)
+# The only moving inputs are two images, both built and hosted on this Forgejo
+# and pinned by digest (#513): a tag can be re-pushed under a running pipeline,
+# a digest cannot. Renovate bumps the digests.
+#   forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2…  (rustc, cargo-deny, node; asserts it matches rust-toolchain.toml)
+#   forge.ciurleo.com/tatuhq/ci-base@sha256:28c743ff…          (docker, trivy, gitleaks, actionlint)
 name: CI
 
 # Triggers (#505): pushes only. Forgejo schedules a `pull_request` workflow from
@@ -26,6 +28,10 @@ name: CI
 on:
   push:
   workflow_dispatch:
+
+# Every job only reads the repository; publishing uses its own registry token.
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -40,7 +46,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2bcab7d679668010c18b55dea81401250adf3a2d2ca070dc3da151c13
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
@@ -90,7 +96,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base@sha256:28c743fffdc7416b4ba407d77efd618646f530b406b37bbfaf6c26ba6b69f0cf
     env:
       MOZ_HEADLESS: '1'
       MOZ_DISABLE_CONTENT_SANDBOX: '1'
@@ -121,7 +127,7 @@ jobs:
             -v forgejo-sccache:/sccache \
             -v forgejo-cargo-registry:/usr/local/cargo/registry \
             -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
-            forge.ciurleo.com/tatuhq/rust-ci:1.100.0 \
+            forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2bcab7d679668010c18b55dea81401250adf3a2d2ca070dc3da151c13 \
             /usr/bin/flock /usr/local/cargo/registry/.lock cargo build --locked --release
 
       # The browser gate FAILS rather than skips when Firefox or python3 is
@@ -198,7 +204,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     container:
-      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2bcab7d679668010c18b55dea81401250adf3a2d2ca070dc3da151c13
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
@@ -235,7 +241,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base@sha256:28c743fffdc7416b4ba407d77efd618646f530b406b37bbfaf6c26ba6b69f0cf
     steps:
       # No --depth here: gitleaks walks the commit ancestry, so this job needs
       # the history rather than one commit.
@@ -261,7 +267,7 @@ jobs:
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base@sha256:28c743fffdc7416b4ba407d77efd618646f530b406b37bbfaf6c26ba6b69f0cf
       volumes:
         - forgejo-trivy-cache:/root/.cache/trivy
     steps:
