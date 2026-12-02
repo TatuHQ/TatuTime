@@ -296,7 +296,9 @@ async fn sso_assertion_is_csrf_exempt_pre_session() {
 fn sso_production_boot_refuses_the_shared_signing_key() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("data");
-    let key = "0123456789abcdef0123456789abcdef";
+    // 32-byte vault key, the same exempted fixture alphabet `src/vault.rs`
+    // uses so the secret scan has no new value to allowlist.
+    let key = "abcdefghijklmnopqrstuvwxyz012345";
     // `Store` is a handle, not `Clone`: every boot opens its own. The first
     // open also creates `data/`, so `open_for_boot` can write `vault.key`
     // there and the vault store below can be written to at all.
