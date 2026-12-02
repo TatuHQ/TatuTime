@@ -66,6 +66,16 @@ pub async fn sync_invoice(
         return Err(ApiError::conflict("issue the invoice before syncing it"));
     }
     let provider = provider_or_400(app.accounting.get(&input.provider), "accounting")?;
+    // #512: the ledger lock cannot span the provider's HTTP call, so hold a
+    // lease for the whole read-push-record sequence. A second sync for the
+    // same (invoice, provider) is refused rather than double-posting the
+    // payment; `_lease` releases the pair when this handler returns, including
+    // on the error paths below.
+    let Some(_lease) = crate::accounting::try_lease(provider.name(), invoice.id) else {
+        return Err(ApiError::conflict(
+            "a sync for this invoice is already in progress",
+        ));
+    };
     let customer = store_blocking("sync customer", &app.store, move |s| {
         s.get_customer(invoice.customer_id)
     })
@@ -134,8 +144,9 @@ pub async fn sync_invoice(
             let currency = invoice.currency.0.clone();
             let reference = pending.2.clone();
             let (amount, paid_at, detail) = (pending.1, pending.3, pending.0.clone());
+            let key = crate::accounting::payment_key(push.name(), &invoice.number, &pending.0);
             let outcome = blocking("accounting push_payment", move || {
-                Ok(push.push_payment(&remote, amount, &currency, &reference, paid_at))
+                Ok(push.push_payment(&remote, amount, &currency, &reference, paid_at, &key))
             })
             .await?;
             let rec = record_sync_from(&app, provider.name(), "payment", &invoice, detail, outcome)
@@ -172,8 +183,9 @@ pub async fn sync_invoice(
                 let currency = invoice.currency.0.clone();
                 let reference = pending.2.clone();
                 let (amount, paid_at, detail) = (pending.1, pending.3, pending.0.clone());
+                let key = crate::accounting::payment_key(push.name(), &invoice.number, &pending.0);
                 let outcome = blocking("accounting push_payment", move || {
-                    Ok(push.push_payment(&remote_id, amount, &currency, &reference, paid_at))
+                    Ok(push.push_payment(&remote_id, amount, &currency, &reference, paid_at, &key))
                 })
                 .await?;
                 if let Err(e) = &outcome {
