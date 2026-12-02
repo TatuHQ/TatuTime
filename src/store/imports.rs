@@ -549,7 +549,14 @@ impl Store {
         }
         if !customer_ids.is_empty() {
             // #515: every create above saw the same on-disk count, so the cap
-            // must be checked against the batch, not per document.
+            // must be checked against the batch, not per document. The guard
+            // set below (customers, categories, invoices, expenses) is the
+            // COMPLETE set of `MAX_DOCS`-capped collections a batch writes:
+            // the cap guards the flat document directories, while a batch's
+            // entries live in day folders and its projects/tasks in per-customer
+            // and per-project subfolders — none of which is capped on any write
+            // path (`put_entry`/`put_project`/`put_task` never check capacity),
+            // so their omission here is by design, not an oversight.
             self.ensure_capacity_for::<Customer>(customer_ids.len())?;
         }
         for choice in &batch.choices.projects {
@@ -1821,7 +1828,9 @@ mod tests {
     /// #515: a batch is one write, so `MAX_DOCS` is checked for the whole
     /// batch. The old per-create check compared every create with the same
     /// on-disk count, so N creates into a collection at `MAX_DOCS - 1` all
-    /// passed and the directory ended up past the cap.
+    /// passed and the directory ended up past the cap. Below are every capped
+    /// collection a batch writes — entries, projects and tasks have no cap to
+    /// hold, as recorded in `Store::commit_import`.
     #[test]
     fn the_capacity_guard_counts_every_capped_collection_by_the_batch() {
         // The fixture already holds one customer and one category.
