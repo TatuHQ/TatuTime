@@ -624,9 +624,10 @@ async fn security_headers(
 }
 
 /// CSRF guard (#46): mutating requests must carry the `X-CSRF-Protection: 1`
-/// header. Combined with the SameSite=Lax session cookie, a cross-site form
-/// post cannot pass. The pre-auth login/bootstrap endpoints are exempt (no
-/// session to abuse yet).
+/// header, and when the browser says where it was, that origin must be the
+/// host the request was addressed by. Combined with the SameSite=Lax session
+/// cookie, a cross-site form post cannot pass. The pre-auth login/bootstrap
+/// endpoints are exempt (no session to abuse yet).
 async fn csrf_guard(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -656,6 +657,106 @@ async fn csrf_guard(
             )
                 .into_response();
         }
+        // Second, independent check on the same request. The header proves
+        // the caller could set a custom header, which a cross-origin page
+        // cannot (there is no CORS middleware here, and a browser filters a
+        // non-simple header off a cross-origin request before it leaves) —
+        // but it does not prove *which origin* that script ran in. An
+        // injected script, or a neighbour that shares the cookie scope, can
+        // mint the header. `Origin` answers that: the browser sets it on every
+        // non-GET from page script and page script cannot change it. It is
+        // absent for same-origin requests in older browsers and for every
+        // non-browser client (`curl`, the in-process tests), which has no
+        // ambient session cookie to abuse — so absence is allowed, and the
+        // header check above is what still covers those callers.
+        let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+        let host = addressed_host(&req);
+        // Both must be present to compare: no `Origin` means a non-browser
+        // client (the header check above governs it), and no host at all is only
+        // reachable from a synthetic in-process request.
+        let cross_site = match (origin, host) {
+            (Some(origin), Some(host)) => !origin_matches_host(origin, host.as_str()),
+            _ => false,
+        };
+        if cross_site {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": {
+                        "code": "csrf",
+                        "message": "cross-site request",
+                    }
+                })),
+            )
+                .into_response();
+        }
     }
     next.run(req).await
+}
+
+/// The host the request was addressed by: the `Host` header, else the request
+/// authority (HTTP/2 carries it there instead of as a header). `Host` is a
+/// forbidden header name, so no page script — same-origin or not — can forge
+/// it; a reverse proxy must therefore forward the client's `Host` rather
+/// than rewrite it to the upstream address (nginx `$http_host`, Caddy's
+/// default), or a legitimate browser mutation gets a `403`.
+/// `X-Forwarded-Host` is deliberately **not** consulted: unlike `Host`, it
+/// can be set by a cross-origin caller, so trusting it would let an attacker
+/// name whatever host the check needs. `None` when the request carries
+/// neither, which only a synthetic request (the in-process tests) can do.
+fn addressed_host(req: &axum::extract::Request) -> Option<String> {
+    if let Some(value) = req.headers().get("host").and_then(|v| v.to_str().ok()) {
+        return Some(value.to_string());
+    }
+    if let Some(authority) = req.uri().authority() {
+        let host = authority.host();
+        return match authority.port_u16() {
+            Some(port) => Some(format!("{host}:{port}")),
+            None => Some(host.to_string()),
+        };
+    }
+    None
+}
+
+/// True when the `Origin` a browser sends names the host the request was
+/// addressed by. An `Origin` with no scheme (`null`, from a sandboxed or
+/// `data:` context) is not this host. The port is compared after filling in
+/// the scheme's default on both sides, so `https://app.example` matches
+/// `Host: app.example`; a *different* port on the same host is a mismatch,
+/// because a session cookie is scoped by host alone and a service on
+/// another port of that host could otherwise ride it.
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let (scheme, authority) = match origin.split_once("://") {
+        None => return false, // `Origin: null`, sent by a sandboxed or `data:` context, is never this host
+        Some((scheme, authority)) => (scheme, authority),
+    };
+    let default = scheme_default(scheme);
+    let (o_host, o_port) = split_host_port(authority, default);
+    let (h_host, h_port) = split_host_port(host, default);
+    o_host.eq_ignore_ascii_case(h_host) && o_port == h_port
+}
+
+/// The port a browser leaves implicit for that scheme.
+fn scheme_default(scheme: &str) -> &'static str {
+    if scheme.eq_ignore_ascii_case("https") {
+        "443"
+    } else {
+        "80"
+    }
+}
+
+/// Split `host[:port]`, tolerating a bracketed IPv6 literal whose own colons
+/// are not a port separator: the port is what follows the *last* colon only
+/// when that is all digits.
+fn split_host_port<'a>(value: &'a str, default: &'a str) -> (&'a str, &'a str) {
+    let at = match value.rfind(':') {
+        None => return (value, default),
+        Some(at) => at,
+    };
+    let port = &value[at + 1..];
+    if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+        (&value[..at], port)
+    } else {
+        (value, default)
+    }
 }
