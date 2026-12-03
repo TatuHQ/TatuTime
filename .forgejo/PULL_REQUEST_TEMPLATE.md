@@ -37,6 +37,11 @@ Closes #NNN
 
 ## Do not forget
 
+- [ ] **Nothing breaks** — this is a production application running on live
+      data: no route, HTTP method, status code, request or response shape,
+      client-visible header or stored byte moves. A change that has to break
+      something is its own pull request, and its body names the break and the
+      clients affected.
 - [ ] `docs/` updated when user-visible behaviour, routes or the merge gate change.
 - [ ] A renamed **workflow or job** means editing `.forgejo/required-checks.txt` **and**
       Settings → Branches → `main` → Require status checks; only the first leaves every
@@ -47,4 +52,5 @@ Closes #NNN
 
 Commits follow `type(scope): summary` with a prose body that records the decision. The
 workflows are push-only (#505), so the checks you see come from the push of this branch,
-and `main` gates the merge on the `(push)` contexts.
+and `main` gates the merge on the `(push)` contexts. A branch is opened by an agent and
+merged by a person: post the findings, leave the pull request open for review.
