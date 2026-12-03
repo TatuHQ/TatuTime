@@ -1,0 +1,46 @@
+## What changes
+
+<!-- What the change does, in terms a reader of `main` will notice. Replace this. -->
+
+## Why
+
+<!-- The reason a diff cannot show: the issue it answers, the invariant it protects,
+the precedent it follows. Name the issues, e.g. (#505). Replace this. -->
+
+## Issues
+
+Forgejo only auto-closes an issue when the keyword precedes **each** number —
+`Closes #505, #506` closes #505 alone. Repeat the keyword, one line per issue
+(#517). Delete the lines this PR does not need.
+
+```
+Closes #NNN
+```
+
+## Verification
+
+- [ ] `cargo test --all-targets` — domain units and the HTTP contract suite
+- [ ] `cargo fmt --all -- --check`
+- [ ] `cargo clippy --all-targets -- -D warnings`
+- [ ] `npm run test:jsdom` in `gui-test/` — when anything GUI-facing changes
+- [ ] Behaviour changes ship contract tests in `tests/contract/`, invalid shapes included
+
+## Release
+
+- [ ] `Cargo.toml` (and `Cargo.lock`) version bumped: the crate version **is** the
+      release version, and `release.yml` tags the commit that lands in `main` as
+      `v<version>`. A merge without a bump is released as `v<version>+<sha>`.
+
+## Do not forget
+
+- [ ] `docs/` updated when user-visible behaviour, routes or the merge gate change.
+- [ ] A renamed **workflow or job** means editing `.forgejo/required-checks.txt` **and**
+      Settings → Branches → `main` → Require status checks; only the first leaves every
+      check green and every merge refused with "Not all required status checks successful"
+      (#518).
+
+---
+
+Commits follow `type(scope): summary` with a prose body that records the decision. The
+workflows are push-only (#505), so the checks you see come from the push of this branch,
+and `main` gates the merge on the `(push)` contexts.
