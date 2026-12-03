@@ -26,6 +26,36 @@ rate. A single Rust binary serves the REST API, the browser GUI and the API docs
 data is file-based JSON (no database), mirroring the TatuTest suite philosophy.
 The GUI is a presentation layer and nothing more — it never reads storage.
 
+### Production application
+
+TatuTime runs against a company's real timesheet data. There is no staging
+instance, no disposable data set and no operator waiting to be told: assume
+every change lands in front of live data and live users.
+
+- **Nothing can be breaking.** A change may not move a route or HTTP method, a
+  status code, a request or response shape, a header a client depends on, or any
+  stored byte. Additive is the default: a new field, a new route, a
+  narrower refusal. When something genuinely has to break, it gets its own
+  pull request, and its body names the break and every client it affects.
+- **Data integrity outranks every other consideration.** The API is the only
+  writer, so writes stay atomic (tmp + rename), every payload is validated
+  before anything is written, and no change may reinterpret a document that
+  already exists: a legacy record has to read after the change, not be
+  regenerated. "A later migration will fix it" is not an argument.
+- **Say what the change assumes about the deployment.** Configuration arrives as
+  `TATU_*` environment variables over a data directory an operator owns. If the
+  change depends on the reverse proxy, TLS termination, file permissions or the
+  container's hardening, the commit body states that assumption so the reviewer
+  can confirm it against the real host.
+- **A human reviews and merges.** An agent opens the pull request, posts its
+  findings as review comments, and stops. It does not merge, does not hand-close
+  issues, does not touch Settings → Branches, and never force-pushes or rewrites
+  a branch whose commit SHAs are already quoted in posted comments — merge `main`
+  into the branch instead.
+- **Verify before pushing, not after.** The gates listed under Commands must be
+  green locally before a branch is pushed; the workflows are push-only, so a
+  red run costs the reviewer a queue's wait on a self-hosted runner.
+
 ### Branching
 
 This repository is **`main`-only**: there is no `develop` branch and none is
