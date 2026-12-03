@@ -45,6 +45,11 @@ happened to #517. Repeat the keyword per issue (`Closes #505` and `Closes #506`
 on separate lines), and check the issue list after the merge: closing an issue
 explicitly is fine when the keywords missed it.
 
+Pull requests open from
+[`.forgejo/PULL_REQUEST_TEMPLATE.md`](.forgejo/PULL_REQUEST_TEMPLATE.md), which carries
+that reminder plus the verification gates and the patch bump. Forgejo reads it from the
+default branch only, so when a rule below changes, update the template with it.
+
 ### CI and the merge gate
 
 The workflows are **push-only** (#505), and branch protection on `main` requires
