@@ -546,6 +546,68 @@ fn contract_declares_all_operation_tags() {
     );
 }
 
+#[test]
+fn contract_info_version_matches_the_crate() {
+    // `OPENAPI` in `src/lib.rs` is an `include_str!` of this file, so the version
+    // a client reads at `/openapi.json` is whatever was checked in, not what the
+    // binary was built as. The spec drifted to a pre-release number and stayed
+    // there for dozens of releases; this is the same guard `healthz_is_ok`
+    // applies to `/healthz`'s `version`, applied to the contract itself (#523).
+    let contract: Value =
+        serde_json::from_str(include_str!("../../openapi.json")).expect("valid openapi.json");
+    assert_eq!(contract["info"]["version"], env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn contract_describes_every_operation_and_declared_tag() {
+    // A `summary` is the single line Swagger UI lists in its operation index; the
+    // `description` is where the contract states what the endpoint actually does
+    // — which lock it consults, which id in the request is authoritative, what
+    // its `409` means. Half the operations shipped with a summary and no
+    // description, so the rendered docs described the shape of a call and never
+    // its behaviour. A declared tag without a `description` is the same gap one
+    // level up: an unexplained group heading (#524).
+    let contract: Value =
+        serde_json::from_str(include_str!("../../openapi.json")).expect("valid openapi.json");
+    let mut missing: Vec<String> = Vec::new();
+    for (path, item) in contract["paths"].as_object().expect("paths object") {
+        for method in ["get", "post", "put", "delete", "patch"] {
+            let Some(op) = item.get(method) else { continue };
+            let verb = method.to_ascii_uppercase();
+            for key in ["summary", "description"] {
+                let described = op
+                    .get(key)
+                    .and_then(|text| text.as_str())
+                    .is_some_and(|text| !text.trim().is_empty());
+                if !described {
+                    missing.push(format!("{verb} {path} has no `{key}`"));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "operations with no documentation: {}",
+        missing.join("; ")
+    );
+    let bare: Vec<String> = contract["tags"]
+        .as_array()
+        .expect("root tags array")
+        .iter()
+        .filter(|tag| {
+            tag.get("description")
+                .and_then(|text| text.as_str())
+                .is_none_or(|text| text.trim().is_empty())
+        })
+        .map(|tag| tag["name"].as_str().expect("tag name").to_string())
+        .collect();
+    assert!(
+        bare.is_empty(),
+        "root `tags` declares undocumented tags: {}",
+        bare.join(", ")
+    );
+}
+
 /// A walker that fails on a duplicate key inside the same JSON object (#252 (8)).
 /// `serde_json::Value` keeps the last duplicate silently, so the document needs
 /// its own strict pass: that is how `ProjectInput.budget_amount_minor` ended up

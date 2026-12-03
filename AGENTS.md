@@ -66,6 +66,13 @@ The crate version in [`Cargo.toml`](Cargo.toml) **is** the release version: a
 PR bumps the patch inside the change that lands, and the merged commit is the
 one that gets tagged. **Bump the patch in your PR.**
 
+`openapi.json` carries the same number in `info.version`: the spec is served from the
+checked-in file (`OPENAPI` in `src/lib.rs` is an `include_str!`), so a release that
+bumps `Cargo.toml` and not the spec documents the previous build to every client that
+reads `/openapi.json`. `contract_info_version_matches_the_crate` fails the contract
+suite when the two drift (#523), so bump `Cargo.toml`, `Cargo.lock` and `openapi.json`
+in one commit.
+
 Releasing is no longer a manual step.
 [`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml) runs on every
 push to `main` and releases the commit it is given: it creates the annotated
@@ -194,7 +201,10 @@ unclassified — still need review against their release notes before merging.
   paths or raw filesystem errors.
 - The **contract is `openapi.json`** (checked in, served at `/openapi.json`,
   rendered at `/docs`). Route changes and contract changes land in the same
-  commit. Range queries are capped at 400 days.
+  commit. Range queries are capped at 400 days. The contract documents itself:
+  every operation carries a `summary` **and** a `description`, and every tag an
+  operation uses is declared with its own `description`
+  (`contract_describes_every_operation_and_declared_tag`, #524).
 - **Page routing:** the JSON API is mounted under `/api` (`nest` in
   `build_router`); only `/healthz`, `/openapi.json`, `/docs` and the GUI stay
   at the root. Each GUI view owns a top-level path (`/timesheets/day|week|
