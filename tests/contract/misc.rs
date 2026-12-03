@@ -65,6 +65,131 @@ async fn security_headers_present() {
         csp.contains("frame-src 'self' blob:"),
         "the receipt preview needs its own frame source: {csp}"
     );
+    // No plugin/flash surface in the vendored GUI, and every worker the app
+    // runs (pdf.js) is same-origin: an injected `<object>` can no longer
+    // load attacker bytes, and a worker cannot be minted from a blob.
+    assert!(
+        csp.contains("object-src 'none'"),
+        "plugins are never needed: {csp}"
+    );
+    assert!(
+        csp.contains("worker-src 'self'"),
+        "the vendored pdf worker is same-origin: {csp}"
+    );
+    // Device-capability lockdown: `web/` calls no `navigator.*` API at all.
+    assert_eq!(
+        h.get("permissions-policy").and_then(|v| v.to_str().ok()),
+        Some("camera=(), microphone=(), geolocation=(), interest-cohort=()")
+    );
+    assert_eq!(
+        h.get("x-robots-tag").and_then(|v| v.to_str().ok()),
+        Some("noindex, nofollow")
+    );
+    // `TATU_SECURE_COOKIES` is off in the default test client, so the router
+    // must not pin a HSTS entry for a host it declares it serves over plain
+    // HTTP. The on-side of that gate is `hsts_follows_the_secure_cookie_axis`.
+    assert!(h.get("strict-transport-security").is_none());
+    // `/healthz` is a root path, not an API answer: the `no-store` rule below
+    // is scoped, and this pins that it stayed scoped.
+    assert!(h.get(header::CACHE_CONTROL).is_none());
+}
+
+#[tokio::test]
+async fn api_and_spec_paths_answer_no_store() {
+    let (client, _d) = app().await;
+    for (uri, authenticated) in [
+        ("/api/customers", true),
+        ("/docs", false),
+        ("/openapi.json", false),
+    ] {
+        let mut b = Request::builder().method("GET").uri(uri);
+        if authenticated {
+            b = b.header(header::COOKIE, &client.cookie);
+        }
+        let res = client
+            .router
+            .clone()
+            .oneshot(b.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            res.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "{uri}",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_static_asset_keeps_its_own_cache_directive() {
+    // `security_headers` is an *outer* layer, so an unconditional `no-store`
+    // would land on top of the asset rule and turn every font and image into a
+    // fresh download on each view. `assets.rs` says `no-cache` for a font
+    // (revalidate, do not re-download); that is the value this pins.
+    let (client, _d) = app().await;
+    let res = client
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/vendor/ubuntu/f1ea362b-Ubuntu-wdth-wght--latin-v0.896a.woff2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    assert_eq!(
+        res.headers()
+            .get("x-robots-tag")
+            .and_then(|v| v.to_str().ok()),
+        Some("noindex, nofollow"),
+        "the baseline headers still cover the asset",
+    );
+}
+
+#[tokio::test]
+async fn hsts_follows_the_secure_cookie_axis() {
+    // `TATU_SECURE_COOKIES=1` is the deployment's own claim that it is
+    // HTTPS-fronted, so only then may it pin the host in every browser that
+    // visits it. The off-side is asserted in `security_headers_present`.
+    let (client, _d) = app_secure_cookies().await;
+    let res = client
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/customers")
+                .header(header::COOKIE, &client.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get("strict-transport-security")
+            .and_then(|v| v.to_str().ok()),
+        Some("max-age=63072000; includeSubDomains")
+    );
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "the API answer is still uncacheable on that axis too",
+    );
 }
 
 #[tokio::test]

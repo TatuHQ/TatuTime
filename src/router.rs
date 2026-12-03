@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -24,6 +24,7 @@ pub fn build_router(state: AppState) -> Router {
     // under `/api` so the top-level paths are free for GUI page routes (e.g.
     // `/timesheets/week`, `/settings/users`). The GUI assets (fallback) are
     // public so the login screen can load.
+    let secure_cookies = state.session.secure();
     let meta = Router::new()
         .route("/healthz", get(api::healthz))
         .route("/openapi.json", get(openapi))
@@ -376,7 +377,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/_dev/reload.js", get(dev_reload_script))
         .fallback(static_assets)
         .layer(axum::middleware::from_fn(csrf_guard))
-        .layer(axum::middleware::from_fn(security_headers))
+        // The HSTS header below is gated on the same axis as the session cookie's
+        // `Secure` flag: `Strict-Transport-Security` is meaningless (and, sent
+        // over plain HTTP, ignored by every browser) unless the deployment is
+        // HTTPS-fronted, which is exactly what `TATU_SECURE_COOKIES` asserts.
+        // The flag is a constant for the process, so it is read once here rather
+        // than per request.
+        .layer(axum::middleware::from_fn_with_state(
+            secure_cookies,
+            security_headers,
+        ))
         // Two caps, one number: axum's own body limit is what `Bytes` (and so
         // `ValidJson`) extracts under — its 2 MB default has to be lifted too, or
         // the extractor answers `400 failed to read the request body` before the
@@ -531,28 +541,85 @@ async fn json_method_not_allowed(
 /// Baseline security response headers (#48). Swagger UI is vendored under
 /// web/ (review A9), so no third-party origin can execute in the admin GUI's
 /// cookie scope — the CSP is strictly 'self'.
+///
+/// The state is the session cookie's `Secure` flag: `Strict-Transport-Security`
+/// is only sent when the deployment declares itself HTTPS-fronted, so a plain
+/// HTTP LAN serving (`TATU_SECURE_COOKIES=0`) cannot pin a HSTS entry for a host
+/// it does not serve over TLS.
 async fn security_headers(
+    secure: axum::extract::State<bool>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::http::header::{
-        CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+        CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+        X_FRAME_OPTIONS,
     };
+    // Asked before the inner service runs: `req` is consumed by `next.run`, and
+    // the paths that must not be cached are chosen from the request, not the
+    // response.
+    let path = req.uri().path();
+    // The API answers from live file state, so an answer must never be
+    // reconstructible from a cache: a shared proxy or a corporate browser
+    // cache could otherwise serve a stale register or a stale `403` tier
+    // answer. Scoped on purpose — the GUI's static assets answer their own
+    // `Cache-Control` from `assets.rs` (`no-cache` for images and fonts, so a
+    // deploy revalidates them instead of re-downloading the whole vendor tree
+    // on every view), and an unconditional `no-store` here would clobber it.
+    let no_store =
+        path == "/api" || path.starts_with("/api/") || path == "/docs" || path == "/openapi.json";
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(X_CONTENT_TYPE_OPTIONS, "nosniff".parse().expect("static"));
     h.insert(REFERRER_POLICY, "no-referrer".parse().expect("static"));
     h.insert(X_FRAME_OPTIONS, "DENY".parse().expect("static"));
+    // Never advertise this single-company timesheet system to a crawler or a
+    // search engine: the app is meant to be reachable from a LAN, not indexed.
+    h.insert(
+        "x-robots-tag".parse::<HeaderName>().expect("static"),
+        "noindex, nofollow".parse().expect("static"),
+    );
+    // Features the app never uses (`web/` calls no `navigator.*` API and vendors
+    // its own Swagger UI), disabled for the document *and* every embedded
+    // context. Left at their defaults on purpose: `fullscreen` and the media
+    // policies are inherited by the pdf.js viewer iframe (`frame-src 'self'
+    // blob:`), and restricting them would disable a control the GUI does not
+    // itself touch.
+    h.insert(
+        "permissions-policy".parse::<HeaderName>().expect("static"),
+        "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+            .parse()
+            .expect("static"),
+    );
     h.insert(
         CONTENT_SECURITY_POLICY,
         "default-src 'self'; script-src 'self'; \
          style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
          font-src 'self'; connect-src 'self'; frame-ancestors 'none'; \
          base-uri 'self'; form-action 'self'; \
+         object-src 'none'; worker-src 'self'; \
          frame-src 'self' blob:"
             .parse()
             .expect("static"),
     );
+    if *secure {
+        h.insert(
+            "strict-transport-security"
+                .parse::<HeaderName>()
+                .expect("static"),
+            "max-age=63072000; includeSubDomains"
+                .parse()
+                .expect("static"),
+        );
+    }
+    if no_store {
+        // `no-store` alone: `private`/`max-age=0` would still let a cache hold
+        // the response, which is the opposite of what an authenticated answer
+        // about other people's timesheets needs. The GUI's own `index.html`
+        // already answers `no-store` from `assets.rs`; this covers the API
+        // surface that grew up without it.
+        h.insert(CACHE_CONTROL, "no-store".parse().expect("static"));
+    }
     res
 }
 
