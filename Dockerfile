@@ -66,7 +66,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # Harden at runtime (compose does this by default):
 #   --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp
 # ---------------------------------------------------------------------------
-FROM debian:13-slim AS runtime-libs
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libs
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends libzstd1 \
@@ -77,7 +77,7 @@ RUN apt-get update \
   && cp -a /usr/share/doc/libzstd1 /overlay/usr/share/doc/ \
   && dpkg-query -s libzstd1 > /overlay/var/lib/dpkg/status.d/libzstd1 \
   && cd /overlay \
-  && find usr/lib/x86_64-linux-gnu/libzstd.so.1.5.7 usr/share/doc/libzstd1 \
+  && find usr/lib/x86_64-linux-gnu/libzstd.so.1* usr/share/doc/libzstd1 \
     -type f -exec md5sum {} + > var/lib/dpkg/status.d/libzstd1.md5sums
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2

@@ -374,17 +374,32 @@ impl AppState {
             tracing::error!("vault bootstrap failed ({e}); starting with the vault disabled");
             crate::vault::VaultBoot::disabled(crate::vault::DisabledReason::Config)
         });
-        Self::boot(store, session, vault, cfg)
+        // Lenient path: an SSO refusal is impossible in practice (a disabled
+        // vault yields an empty registry), but tolerate it anyway — log and
+        // degrade to an empty SSO registry rather than panic.
+        let vault_slot = crate::vault::VaultSlot::new(vault);
+        let boot_vault = vault_slot.get();
+        let accounting = crate::accounting::registry_from_vault(boot_vault.as_deref(), &cfg);
+        let sso = match crate::sso::registry_from_vault(boot_vault.as_deref(), &cfg) {
+            Ok(registry) => registry,
+            Err(error) => {
+                tracing::error!("{error}; starting with SSO disabled");
+                crate::sso::SsoRegistry::new(vec![])
+            }
+        };
+        Self::assemble(store, session, vault_slot, cfg, accounting, sso)
     }
 
-    /// The canonical constructor (#94): main() resolves config + vault with
-    /// fail-fast policy and hands them over already validated.
-    #[must_use]
-    pub fn boot(
+    /// Assemble the runtime state from resolved parts. Kept separate from
+    /// [`AppState::boot`] so the lenient path can degrade SSO without an
+    /// inaccessible error type.
+    fn assemble(
         store: Store,
         session: Arc<Session>,
-        vault: crate::vault::VaultBoot,
+        vault: Arc<crate::vault::VaultSlot>,
         cfg: Arc<crate::appconfig::AppConfig>,
+        accounting: Arc<crate::accounting::AccountingRegistry>,
+        sso: crate::sso::SsoRegistry,
     ) -> Self {
         let store = Arc::new(store);
         let locks = Arc::new(crate::lock::CombinedLocks::new(vec![
@@ -397,21 +412,12 @@ impl AppState {
         ]));
         let audit = Arc::new(crate::audit::AuditLog::new(store.root()));
         let revocations = Arc::new(crate::revoke::Revocations::new(store.root()));
-        let vault = crate::vault::VaultSlot::new(vault);
         // Email adapter (#35): a *dynamic* transport that re-resolves the
         // vault/env SMTP settings on every send, so `PUT /api/admin/email` and
         // an admin-API key change apply to the next message without a restart.
         // Tests replace it wholesale through `with_email` and never touch SMTP.
         let email: Arc<dyn crate::email::EmailSender> =
             Arc::new(crate::email::DynamicEmailSender::new(vault.clone()));
-        // Accounting and SSO provider registries stay boot-time snapshots: an
-        // enable/regenerate applies to them on the next restart (only the email
-        // transport re-resolves the vault live).
-        let boot_vault = vault.get();
-        // Accounting providers (#33): enabled when an OAuth token exists.
-        let accounting = crate::accounting::registry_from_vault(boot_vault.as_deref(), &cfg);
-        // SSO identity providers (#32): enabled when OIDC/SAML config exists.
-        let sso = Arc::new(crate::sso::registry_from_vault(boot_vault.as_deref(), &cfg));
         Self {
             clock: Arc::new(crate::clock::SystemClock),
             locks,
@@ -426,12 +432,43 @@ impl AppState {
             vault,
             email,
             accounting,
-            sso,
+            sso: Arc::new(sso),
             oauth_flows: Arc::new(crate::calendar_oauth::OAuthFlows::new()),
             cfg: Arc::new(std::sync::Mutex::new(cfg)),
             env: Arc::new(crate::appconfig::process_env),
             store,
         }
+    }
+
+    /// The canonical constructor (#94): main() resolves config + vault with
+    /// fail-fast policy and hands them over already validated.
+    ///
+    /// `production` is the caller's `TATU_ENV=production` decision — main()
+    /// already makes it for the session-secret policy, so the flag is threaded
+    /// in rather than re-read here, and the #508 refusal is reachable from a
+    /// test without mutating the process environment.
+    ///
+    /// An SSO refusal (production boot on the shared secret) propagates as
+    /// `Err(SsoConfigError)` instead of panicking; `main` logs and exits
+    /// non-zero. A vault that cannot be resolved degrades to a disabled slot
+    /// (the error is logged, never propagated).
+    pub fn boot(
+        store: Store,
+        session: Arc<Session>,
+        vault: crate::vault::VaultBoot,
+        cfg: Arc<crate::appconfig::AppConfig>,
+        production: bool,
+    ) -> Result<Self, crate::sso::SsoConfigError> {
+        let vault = crate::vault::VaultSlot::new(vault);
+        let boot_vault = vault.get();
+        // Accounting and SSO provider registries stay boot-time snapshots: an
+        // enable/regenerate applies to them on the next restart (only the email
+        // transport re-resolves the vault live).
+        // Accounting providers (#33): enabled when an OAuth token exists.
+        let accounting = crate::accounting::registry_from_vault(boot_vault.as_deref(), &cfg);
+        // SSO identity providers (#32): enabled when OIDC/SAML config exists.
+        let sso = crate::sso::build_registry(boot_vault.as_deref(), &cfg, production)?;
+        Ok(Self::assemble(store, session, vault, cfg, accounting, sso))
     }
 
     /// Resolve an environment variable exactly as boot does. Request handlers

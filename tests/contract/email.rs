@@ -539,7 +539,7 @@ async fn vault_state() -> (AppState, tempfile::TempDir) {
         true,
     );
     (
-        AppState::boot(store, session, boot, Arc::new(AppConfig::empty())),
+        AppState::boot(store, session, boot, Arc::new(AppConfig::empty()), false).expect("boot"),
         dir,
     )
 }

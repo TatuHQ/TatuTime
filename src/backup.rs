@@ -874,9 +874,8 @@ pub fn next_occurrence(
 /// A skipped wall time (spring-forward) resolves to the first existing instant
 /// after it, so the schedule fires once rather than once per minute while the
 /// clock is inside the gap.
-fn local_to_utc(naive: CivilDateTime) -> Option<Timestamp> {
-    TimeZone::system()
-        .to_ambiguous_zoned_datetime(naive)
+fn local_to_utc(naive: CivilDateTime, zone: TimeZone) -> Option<Timestamp> {
+    zone.to_ambiguous_zoned_datetime(naive)
         .compatible()
         .ok()
         .map(|zoned| zoned.timestamp())
@@ -887,11 +886,42 @@ fn local_to_utc(naive: CivilDateTime) -> Option<Timestamp> {
 /// immediately (so enabling the feature does not wait for tomorrow).
 #[must_use]
 pub fn is_due(now: Timestamp, cadence: Cadence, time: (u32, u32), last: Option<Timestamp>) -> bool {
-    let local_now = now.to_zoned_datetime(TimeZone::system()).datetime();
+    is_due_in(&TimeZone::system(), now, cadence, time, last)
+}
+
+/// [`is_due`] in a chosen zone — the zone `TimeZone::system()` answers in
+/// production, passed explicitly so a DST gap can be tested without moving
+/// the process clock.
+#[must_use]
+fn is_due_in(
+    zone: &TimeZone,
+    now: Timestamp,
+    cadence: Cadence,
+    time: (u32, u32),
+    last: Option<Timestamp>,
+) -> bool {
+    let local_now = now.to_zoned_datetime(zone.clone()).datetime();
     let occurrence = last_occurrence(local_now, cadence, time);
-    match (local_to_utc(occurrence), last) {
-        (Some(occurrence), Some(last)) => occurrence > last,
-        (Some(_), None) => true,
+    is_due_for(local_to_utc(occurrence, zone.clone()), last, now)
+}
+
+/// The due decision, given the UTC instant of the most recent scheduled
+/// occurrence. Split out of [`is_due_in`] because the unresolvable-slot arms
+/// cannot be reached through a real zone — `local_to_utc` resolves a DST
+/// gap to the first instant after the wall time rather than failing, and
+/// only errors for a civil time the zone cannot represent at all — so the
+/// arms are pinned directly at this helper instead.
+#[must_use]
+fn is_due_for(at: Option<Timestamp>, last: Option<Timestamp>, now: Timestamp) -> bool {
+    match (at, last) {
+        // A gap shifts the wall time forward, so the resolved instant can sit
+        // AFTER `now`: `02:30` on 2026-03-08 in America/New_York becomes `03:30`,
+        // and every 60 s tick from 03:00 to 03:30 would otherwise look "due"
+        // (#509: ~30 full archives, each holding the store's exclusive lock).
+        // A scheduled occurrence only fires once it has actually happened, and
+        // once only: `at > last` keeps the archive count at one per occurrence.
+        (Some(at), Some(last)) => at <= now && at > last,
+        (Some(at), None) => at <= now,
         // A wall-clock time the local zone skipped must not block backups, but
         // it must not storm either: without a resolvable occurrence, at most
         // one run per day.
@@ -905,7 +935,20 @@ pub fn is_due(now: Timestamp, cadence: Cadence, time: (u32, u32), last: Option<T
 pub fn next_run(now: Timestamp, cadence: Cadence, time: (u32, u32)) -> Option<Timestamp> {
     let local_now = now.to_zoned_datetime(TimeZone::system()).datetime();
     let next = next_occurrence(local_now, cadence, time);
-    local_to_utc(next).or_else(|| Some(now + 24.hours()))
+    Some(next_run_at(local_to_utc(next, TimeZone::system()), now))
+}
+
+/// [`next_run`]'s answer once the next occurrence is resolved: when the zone
+/// cannot represent the slot at all, name the next day rather than leaving
+/// the admin payload blank. Pairs with [`is_due_for`]'s one-run-per-day rule.
+#[must_use]
+fn next_run_at(at: Option<Timestamp>, now: Timestamp) -> Timestamp {
+    at.unwrap_or(next_run_fallback(now))
+}
+
+#[must_use]
+fn next_run_fallback(now: Timestamp) -> Timestamp {
+    now + 24.hours()
 }
 
 fn company_name(root: &Path, cfg: &AppConfig, env: &dyn Fn(&str) -> Option<String>) -> String {
@@ -1250,6 +1293,143 @@ mod tests {
             (2, 0),
             Some(now - SignedDuration::from_hours(72))
         ));
+    }
+
+    /// New York springs forward on 2026-03-08: `02:00 → 03:00`, so the
+    /// configured `02:30` does not exist that night. `.compatible()` resolves
+    /// it to `03:30`, and before #509 every 60 s tick between 03:00 and 03:30
+    /// answered "due" — thirty full archives, each holding the store's
+    /// exclusive write lock. The scheduler owes exactly one archive per
+    /// scheduled occurrence, gap or not.
+    #[test]
+    fn a_spring_forward_gap_fires_exactly_one_archive() {
+        let zone = jiff::tz::db().get("America/New_York");
+        if zone.is_err() {
+            // No tz database on this machine: the gap cannot be constructed,
+            // so there is nothing here to assert about it.
+            return;
+        }
+        let zone = zone.unwrap();
+        let at = |day: i8, hour: i8, minute: i8| -> Timestamp {
+            let naive = CivilDate::new(2026, 3, day).unwrap().at(hour, minute, 0, 0);
+            zone.clone()
+                .to_ambiguous_zoned_datetime(naive)
+                .compatible()
+                .unwrap()
+                .timestamp()
+        };
+        let previous = at(7, 2, 30); // yesterday's archive, so only 03-08 can fire
+
+        // Inside the gap: the occurrence has not happened yet, so no archive.
+        assert!(!is_due_in(
+            &zone,
+            at(8, 3, 5),
+            Cadence::Daily,
+            (2, 30),
+            Some(previous)
+        ));
+        assert!(!is_due_in(
+            &zone,
+            at(8, 3, 29),
+            Cadence::Daily,
+            (2, 30),
+            Some(previous)
+        ));
+        // At the gap end it fires once, and the rest of the day stays silent.
+        assert!(is_due_in(
+            &zone,
+            at(8, 3, 31),
+            Cadence::Daily,
+            (2, 30),
+            Some(previous)
+        ));
+
+        let mut archives = 0;
+        let mut last: Option<Timestamp> = Some(previous);
+        let end = at(8, 23, 59);
+        let mut tick = at(8, 0, 0);
+        while tick <= end {
+            if is_due_in(&zone, tick, Cadence::Daily, (2, 30), last) {
+                archives += 1;
+                last = Some(tick);
+            }
+            tick += 60.seconds();
+        }
+        assert_eq!(archives, 1);
+
+        // The next night exists again, and the cadence resumes normally.
+        assert!(is_due_in(
+            &zone,
+            at(9, 2, 31),
+            Cadence::Daily,
+            (2, 30),
+            Some(at(8, 3, 30))
+        ));
+    }
+
+    /// The `<= now` half of the rule must not swallow an ordinary day: with
+    /// the wall time real, the occurrence is in the past by construction, so
+    /// the first tick past `02:30` is due exactly once.
+    #[test]
+    fn an_ordinary_day_still_fires_once_at_its_time() {
+        let now = Timestamp::now();
+        let today = now.to_zoned_datetime(TimeZone::system()).datetime();
+        let occurrence = last_occurrence(today, Cadence::Daily, (2, 0));
+        let at = local_to_utc(occurrence, TimeZone::system()).unwrap();
+        assert!(is_due_in(
+            &TimeZone::system(),
+            at + 1.minutes(),
+            Cadence::Daily,
+            (2, 0),
+            None
+        ));
+        assert!(!is_due_in(
+            &TimeZone::system(),
+            at + 2.minutes(),
+            Cadence::Daily,
+            (2, 0),
+            Some(at + 1.minutes())
+        ));
+    }
+
+    /// `local_to_utc` only errors for a civil time the zone cannot represent
+    /// at all (a DST gap is shifted forward instead), so the unresolvable-slot
+    /// arms of #509 are pinned at the decision helper: a skipped slot must
+    /// still back up — once a day, not every minute — and the admin payload
+    /// must still name a next date.
+    #[test]
+    fn an_unresolvable_slot_still_backs_up_once_a_day() {
+        let now = Timestamp::now();
+        // Nothing resolved, nothing archived yet: the first tick runs.
+        assert!(is_due_for(None, None, now));
+        // 23 h after the last archive is the ceiling for a skipped slot: at
+        // most one run per day, never one per minute.
+        assert!(is_due_for(None, Some(now - 24.hours()), now));
+        assert!(
+            is_due_for(None, Some(now - 23.hours()), now),
+            "the boundary is inclusive"
+        );
+        assert!(!is_due_for(None, Some(now - 22.hours()), now));
+        assert!(!is_due_for(None, Some(now - 60.minutes()), now));
+        // A resolved slot keeps its own rules: due once it has happened, and
+        // once only — including when the gap pushed it past `now`.
+        let at = now - 60.minutes();
+        assert!(is_due_for(Some(at), None, now));
+        assert!(is_due_for(Some(at), Some(at - 24.hours()), now));
+        assert!(!is_due_for(Some(at), Some(at), now));
+        assert!(!is_due_for(
+            Some(now + 30.minutes()),
+            Some(now - 24.hours()),
+            now
+        ));
+    }
+
+    #[test]
+    fn the_next_run_fallback_names_the_next_day() {
+        let now = Timestamp::now();
+        let at = now + 2.hours();
+        assert_eq!(next_run_at(Some(at), now), at);
+        assert_eq!(next_run_at(None, now), now + 24.hours());
     }
 
     #[test]

@@ -17,13 +17,23 @@ const app = loadAppSource();
 // Member boot stub (same shape as boot.test.mjs): admin-tier panels are hidden,
 // every data route answers with empty collections.
 const bootStub = `
+window.__apiCalls = [];
 api.get = async (path) => {
+  window.__apiCalls.push(path);
   if (path === '/auth/status') return { initialised: true };
   if (path === '/auth/me') return { id: 'm1', name: 'Mem', email: 'm@x.test', role: 'member' };
   if (path === '/auth/sso/providers') return { providers: [] };
   if (path.startsWith('/reports/monthly')) return {
-    group: 'customer', from: '2026-01-01', to: '2026-12-31', months: [], rows: [],
-    total_hours: 0, billable_hours: 0, nonbillable_hours: 0,
+    group: 'customer', from: '2026-01-01', to: '2026-12-31',
+    months: ['2026-01'],
+    rows: [{ key: 'c1', label: 'TatuTime', hours: 4, entries: 1, months: [{ month: '2026-01', hours: 4 }] }],
+    total_hours: 4, billable_hours: 4, nonbillable_hours: 0,
+  };
+  if (path.startsWith('/reports/unbilled')) return {
+    group: 'project', from: '2026-01-01', to: '2026-12-31',
+    rows: [{ key: 'c1:P1|EUR', label: 'TatuTime / P1', currency: 'EUR',
+             hours: 2, amount_minor: 12000, entries: 1 }],
+    total_hours: 2, totals: [{ currency: 'EUR', amount_minor: 12000 }],
   };
   return { entries: [], customers: [], projects: [], submissions: [], expenses: [],
            claims: [], notifications: [], categories: [], item_types: [],
@@ -138,6 +148,30 @@ test('navigation updates the address bar and popstate restores the view', async 
   assert.ok(tabSelected(document, 'tab-reports'), 'Reports is restored from the URL');
   assert.equal(document.getElementById('panel-reports').hidden, false, 'its panel opens');
   assert.equal(window.location.pathname, '/reports/time-by-month', 'the alias canonicalises');
+  await waitFor(() => document.querySelector('#report-table tbody tr th')?.textContent === 'TatuTime', {
+    message: 'the monthly report body to paint after Back into Reports',
+  });
+
+  // #506: Back into a *different* report must replace link, chart, table and
+  // total together — not just move the rail highlight over the old body.
+  window.history.pushState({ path: '/reports/unbilled' }, '', '/reports/unbilled');
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  assert.equal(window.location.pathname, '/reports/unbilled');
+  await waitFor(
+    () => document.querySelector('#report-table tbody tr th')?.textContent === 'TatuTime / P1',
+    { message: 'the unbilled body to replace the monthly one on popstate' },
+  );
+  assert.equal(document.getElementById('report-chart-section').hidden, true,
+    'the monthly chart is gone with the monthly report');
+  assert.equal(document.getElementById('report-total').textContent,
+    '2.00 h unbilled \u00b7 EUR 120.00', 'the total describes the report in the URL');
+  // The monthly report owns the CSV export; Unbilled time has none, so the
+  // link must disappear with the report it described (#507).
+  assert.equal(document.getElementById('csv-link').hidden, true,
+    'the CSV link belongs to the report that is on screen');
+  assert.equal(document.getElementById('csv-link').getAttribute('href'),
+    '/api/reports/export.csv?from=2026-01-01&to=2026-12-31',
+    'and it is not rewritten by the report that took over');
   dom.window.close();
 });
 
@@ -151,7 +185,7 @@ test('a Reports deep link opens the section at boot', async () => {
   dom.window.close();
 });
 
-test('a report deep link selects the report under the Reports section', async () => {
+test('a report deep link selects and renders the report under the Reports section', async () => {
   const dom = await bootAt('http://localhost/reports/unbilled');
   const { document } = dom.window;
   assert.ok(tabSelected(document, 'tab-reports'), 'the Reports tab is selected');
@@ -159,6 +193,21 @@ test('a report deep link selects the report under the Reports section', async ()
     .find((link) => link.getAttribute('aria-current') === 'page');
   assert.equal(current?.textContent, 'Unbilled time', 'the report named by the URL is current');
   assert.equal(dom.window.location.pathname, '/reports/unbilled');
+  // #506: the panel used to boot with zero rows and never ask for the report.
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 1, {
+    message: 'the deep-linked report body to load',
+  });
+  assert.equal(document.querySelector('#report-table tbody tr th').textContent, 'TatuTime / P1');
+  assert.equal(document.getElementById('report-total').textContent,
+    '2.00 h unbilled \u00b7 EUR 120.00');
+  // `Array.from` re-homes the array into this realm: a jsdom-realm array does
+  // not deepEqual an ordinary one, even with identical contents.
+  const calls = Array.from(dom.window.__apiCalls).filter((path) => path.startsWith('/reports/'));
+  assert.deepEqual(
+    calls.map((path) => path.split('?')[0]),
+    ['/reports/unbilled'],
+    'a deep link makes exactly one report request, for the report in the URL',
+  );
   dom.window.close();
 });
 

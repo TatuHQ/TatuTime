@@ -207,7 +207,9 @@ pub(crate) async fn app_with_vault(
         false,
     ));
     let recorder = Arc::new(tatu_time::email::RecordingEmailSender::default());
-    let state = AppState::boot(store, session, boot, Arc::new(cfg)).with_email(recorder.clone());
+    let state = AppState::boot(store, session, boot, Arc::new(cfg), false)
+        .expect("boot")
+        .with_email(recorder.clone());
     client_for_state(state, recorder).await
 }
 
@@ -225,7 +227,8 @@ pub(crate) async fn app_with_vault_env(
         false,
     ));
     let recorder = Arc::new(tatu_time::email::RecordingEmailSender::default());
-    let state = AppState::boot(store, session, boot, Arc::new(cfg))
+    let state = AppState::boot(store, session, boot, Arc::new(cfg), false)
+        .expect("boot")
         .with_email(recorder.clone())
         .with_env(env);
     client_for_state(state, recorder).await

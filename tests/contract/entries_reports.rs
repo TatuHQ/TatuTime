@@ -647,7 +647,7 @@ async fn invoice_report_and_export() {
     let (s, rep) = json_req(
         &app,
         "GET",
-        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
         None,
     )
     .await;
@@ -749,7 +749,7 @@ async fn reports_partition_by_currency_and_never_sum_cents_across_it() {
     let (_s, rep) = json_req(
         &app,
         "GET",
-        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
         None,
     )
     .await;
@@ -848,7 +848,7 @@ async fn invoice_report_gains_paid_and_balance_columns() {
     let (s, rep) = json_req(
         &app,
         "GET",
-        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
         None,
     )
     .await;
@@ -1189,4 +1189,337 @@ async fn archived_days_read_through_the_entries_api() {
     assert_eq!(s_missing, StatusCode::NOT_FOUND);
     let (s_bad, body) = json_req(&app, "GET", "/api/entries?date=not-a-date", None).await;
     assert_eq!(s_bad, StatusCode::BAD_REQUEST, "{body}");
+}
+
+// ---------------------------------------------------------------------------
+// #514 — the privacy rule of every report panel (a member sees only their own
+// rows, issue #140) plus the money invariants the panels render (#186: money
+// never sums across currencies; #511: a revised invoice is counted once).
+// Until now the report suite ran as an admin with one EUR customer, so none of
+// this had a witness.
+
+#[tokio::test]
+async fn invoice_report_splits_one_customers_money_by_currency() {
+    // #186's rule has no witness today: one customer can hold invoices in
+    // different currencies, and every figure — row revenue, the map, the
+    // per-row counts — has to stay per currency.
+    let (app, _d) = app().await;
+    let customer = new_customer(&app, "Multicurrency", "EUR", 6000).await;
+    let cid = customer["id"].as_str().unwrap();
+
+    let (_s, eur) = json_req(
+        &app,
+        "POST",
+        "/api/invoices/manual",
+        Some(json!({"customer_id":cid,
+          "lines":[{"description":"EUR work","item_kind":"service","quantity_hundredths":100,"unit_price_minor":10000}]})),
+    )
+    .await;
+    let (_s, usd) = json_req(
+        &app,
+        "POST",
+        "/api/invoices/manual",
+        Some(json!({"customer_id":cid,"currency":"USD",
+          "lines":[{"description":"USD work","item_kind":"service","quantity_hundredths":100,"unit_price_minor":15000}]})),
+    )
+    .await;
+    for id in [eur["id"].as_str().unwrap(), usd["id"].as_str().unwrap()] {
+        let (s, issued) = json_req(&app, "POST", &format!("/api/invoices/{id}/issue"), None).await;
+        assert_eq!(s, StatusCode::OK, "{issued}");
+    }
+
+    let (_s, rep) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+    )
+    .await;
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "one row per currency, got {rows:?}");
+    let eur_row = rows.iter().find(|r| r["currency"] == "EUR").unwrap();
+    let usd_row = rows.iter().find(|r| r["currency"] == "USD").unwrap();
+    assert_eq!(eur_row["revenue_minor"], 10000, "EUR cents stay EUR");
+    assert_eq!(
+        usd_row["revenue_minor"], 15000,
+        "USD cents never join the EUR row"
+    );
+    assert_eq!(eur_row["invoices"], 1);
+    assert_eq!(usd_row["invoices"], 1);
+    assert_eq!(rep["revenue_by_currency"]["EUR"], 10000);
+    assert_eq!(rep["revenue_by_currency"]["USD"], 15000);
+    assert_eq!(rep["issued"], 2);
+}
+
+#[tokio::test]
+async fn invoice_report_counts_a_revised_invoice_once() {
+    // #511: the panel read `status != Draft`, which kept the superseded original
+    // as well as its revision, so the revenue card double-counted (the table
+    // below it showed one row) and `issued` counted the pair twice. The whole
+    // register carries the revised figure, once.
+    let (app, _d) = app().await;
+    let customer = new_customer(&app, "Corrections", "EUR", 6000).await;
+    let cid = customer["id"].as_str().unwrap();
+    let (_s, original) = json_req(
+        &app,
+        "POST",
+        "/api/invoices/manual",
+        Some(json!({"customer_id":cid,
+          "lines":[{"description":"Work","item_kind":"service","quantity_hundredths":100,"unit_price_minor":10000}]})),
+    )
+    .await;
+    let original_id = original["id"].as_str().unwrap().to_string();
+    json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{original_id}/issue"),
+        None,
+    )
+    .await;
+
+    let (_s, revision) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{original_id}/revise"),
+        Some(json!({
+            "lines": [{"kind": "fixed", "date": "2026-10-02", "note": "Corrected work",
+                       "item_kind": "service", "quantity_hundredths": 100,
+                       "unit_price_minor": 12000, "amount_minor": 12000}],
+            "status": "issued",
+        })),
+    )
+    .await;
+    assert_eq!(
+        revision["total_minor"], 12000,
+        "the revision carries the corrected figure"
+    );
+
+    let (_s, rep) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+    )
+    .await;
+    assert_eq!(
+        rep["revenue_by_currency"]["EUR"], 12000,
+        "revised figure, counted once"
+    );
+    assert_eq!(
+        rep["issued"], 1,
+        "the superseded original is not a second issued invoice"
+    );
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["invoices"], 1);
+    assert_eq!(rows[0]["revenue_minor"], 12000);
+}
+
+/// #517: the panel's headline card (`revenue_by_currency`) and the status
+/// counts are aggregates of the SAME register as the table. A full-year read
+/// followed by a narrow one must agree with the rows: an invoice whose period
+/// sits outside `[from, to]` leaves the revenue map and the counts too, never
+/// only the table.
+#[tokio::test]
+async fn invoice_report_aggregates_follow_the_requested_window() {
+    let (app, _d) = app().await;
+    let c = new_customer(&app, "TatuTime", "EUR", 6000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "P1", json!({"rate_minor": 6000})).await;
+    for (day, from, to) in [
+        ("2026-03-02", "2026-03-01", "2026-03-07"),
+        ("2026-10-02", "2026-10-01", "2026-10-07"),
+    ] {
+        json_req(
+            &app,
+            "POST",
+            "/api/entries",
+            Some(json!({"date":day,"customer_id":cid,"project_code":"P1","hours":3})),
+        )
+        .await;
+        let (_, inv) = json_req(
+            &app,
+            "POST",
+            "/api/invoices",
+            Some(json!({"customer_id":cid,"from":from,"to":to})),
+        )
+        .await;
+        json_req(
+            &app,
+            "POST",
+            &format!("/api/invoices/{}/issue", inv["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    }
+
+    let (s, narrow) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-10-01&to=2026-10-31",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        narrow["rows"].as_array().unwrap().len(),
+        1,
+        "the table filters by the window"
+    );
+    assert_eq!(narrow["issued"], 1, "the status count matches the rows");
+    assert_eq!(
+        narrow["revenue_by_currency"]["EUR"], 18000,
+        "revenue counts only the in-window invoice (3h * 60)"
+    );
+
+    // The same store read over the whole year counts both.
+    let (_, full) = json_req(
+        &app,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+    )
+    .await;
+    assert_eq!(full["issued"], 2);
+    assert_eq!(full["revenue_by_currency"]["EUR"], 36000);
+}
+
+#[tokio::test]
+async fn report_panels_show_a_member_only_their_own_rows() {
+    let (app, _d) = app().await;
+    let acme = new_customer(&app, "Acme", "EUR", 6000).await;
+    let globex = new_customer(&app, "Globex", "EUR", 7000).await;
+    new_project(&app, acme["id"].as_str().unwrap(), "ALPHA", json!({})).await;
+    new_project(&app, globex["id"].as_str().unwrap(), "OMEGA", json!({})).await;
+
+    for (email, name) in [
+        ("alice@t.local", "AliceOfRecords"),
+        ("dana@t.local", "DanaPlots"),
+    ] {
+        let (s_user, body) = json_req(
+            &app,
+            "POST",
+            "/api/users",
+            Some(
+                json!({"name": name, "email": email, "password": "memberpass1", "role": "member"}),
+            ),
+        )
+        .await;
+        assert_eq!(s_user, StatusCode::CREATED, "{body}");
+    }
+    let alice = login_cookie(&app.router, "alice@t.local", "memberpass1").await;
+    let dana = login_cookie(&app.router, "dana@t.local", "memberpass1").await;
+
+    // Each member books a day against a different customer. Entries belong to
+    // whoever booked them (#140), which is what the panels filter on.
+    let (s_alice, mine, _) = raw(
+        &app.router,
+        "POST",
+        "/api/entries",
+        Some(entry_body(
+            acme["id"].as_str().unwrap(),
+            "ALPHA",
+            json!(3),
+            "2026-10-02",
+        )),
+        Some(&alice),
+    )
+    .await;
+    assert_eq!(s_alice, StatusCode::CREATED, "{mine}");
+    let (s_dana, theirs, _) = raw(
+        &app.router,
+        "POST",
+        "/api/entries",
+        Some(entry_body(
+            globex["id"].as_str().unwrap(),
+            "OMEGA",
+            json!(4),
+            "2026-10-03",
+        )),
+        Some(&dana),
+    )
+    .await;
+    assert_eq!(s_dana, StatusCode::CREATED, "{theirs}");
+    let theirs_id = theirs["id"].as_str().unwrap().to_string();
+
+    // The panels are the privacy surface: Alice never sees Globex, OMEGA or Dana's
+    // entry id — in any grouping, and not in the monthly/unbilled panels either.
+    // `expect` is what the panel must show Alice; the leaks are what must never
+    // appear anywhere in the payload, whatever the grouping.
+    for (path, expect) in [
+        ("/api/reports/summary?from=2026-10-01&to=2026-10-07", "Acme"),
+        (
+            "/api/reports/summary?from=2026-10-01&to=2026-10-07&group=project",
+            "ALPHA",
+        ),
+        (
+            "/api/reports/summary?from=2026-10-01&to=2026-10-07&group=person",
+            "Alice",
+        ),
+        ("/api/reports/monthly?from=2026-10-01&to=2026-10-31", "Acme"),
+        (
+            "/api/reports/unbilled?from=2026-10-01&to=2026-10-07",
+            "Acme",
+        ),
+    ] {
+        let (status, body, _) = raw(&app.router, "GET", path, None, Some(&alice)).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let text = body.to_string();
+        assert!(
+            text.contains(expect),
+            "{path} must still show Alice's own work: {text}"
+        );
+        for leak in ["Globex", "OMEGA", theirs_id.as_str()] {
+            assert!(
+                !text.contains(leak),
+                "{path} leaked another member's data ({leak}): {text}"
+            );
+        }
+    }
+
+    // Dana sees the mirror image, not Alice's row.
+    let (_s, dana_view, _) = raw(
+        &app.router,
+        "GET",
+        "/api/reports/summary?from=2026-10-01&to=2026-10-07&group=project",
+        None,
+        Some(&dana),
+    )
+    .await;
+    let text = dana_view.to_string();
+    assert!(text.contains("OMEGA"), "{text}");
+    assert!(!text.contains("ALPHA"), "{text}");
+}
+
+#[tokio::test]
+async fn invoice_panels_never_show_a_member_the_whole_register() {
+    // Issue #514 claimed `/api/invoices/report`, `/summary` and `export.csv`
+    // answer a member with the whole register. They do not: all three live in
+    // the admin sub-router behind `require_admin` (router.rs). The handlers
+    // themselves carry no actor gate because the route layer already does —
+    // this test is the witness that the layer stays where it is.
+    let (app, _d) = app().await;
+    let alice = member_cookie(&app, "alice@t.local", "memberpass1").await;
+    for path in [
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        "/api/invoices/summary?from=2026-01-01&to=2026-12-31",
+        "/api/invoices/export.csv",
+    ] {
+        let (status, body, _) = raw(&app.router, "GET", path, None, Some(&alice)).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "member must not read {path}: {body}"
+        );
+    }
+    // An administrator still can: the gate is the role, not the panel.
+    let (status, _, _) = raw(
+        &app.router,
+        "GET",
+        "/api/invoices/report?from=2026-01-01&to=2026-12-31",
+        None,
+        Some(&login_cookie(&app.router, ADMIN_EMAIL, ADMIN_PW).await),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }

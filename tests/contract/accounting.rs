@@ -11,13 +11,23 @@ use tatu_time::store::Store;
 struct StubTransport {
     posts: std::sync::Mutex<Vec<(String, Value)>>,
     fail_first: usize,
+    /// How many of the first *payment* posts fail (invoice posts unaffected).
+    fail_payment_first: usize,
+    /// Widens the window a concurrent sync could slip through (#512).
+    delay_ms: u64,
 }
 
 impl tatu_time::accounting::Transport for StubTransport {
     fn post(&self, path: &str, body: Value) -> Result<String, tatu_time::accounting::SyncError> {
+        if self.delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(self.delay_ms));
+        }
         let mut posts = self.posts.lock().unwrap();
         posts.push((path.to_string(), body));
-        if posts.len() <= self.fail_first {
+        let payments = posts.iter().filter(|(p, _)| p == "payment").count();
+        if posts.len() <= self.fail_first
+            || (path == "payment" && payments <= self.fail_payment_first)
+        {
             return Err(tatu_time::accounting::SyncError::Transport(
                 "stub offline".into(),
             ));
@@ -33,6 +43,8 @@ async fn accounting_sync_idempotent_with_visible_status() {
     let t = Arc::new(StubTransport {
         posts: std::sync::Mutex::new(vec![]),
         fail_first: 0,
+        fail_payment_first: 0,
+        delay_ms: 0,
     });
     let qbo: Arc<dyn tatu_time::accounting::AccountingSync> =
         Arc::new(tatu_time::accounting::QboProvider::new(t.clone()));
@@ -156,6 +168,8 @@ async fn accounting_sync_failure_is_recorded_not_fatal() {
     let t = Arc::new(StubTransport {
         posts: std::sync::Mutex::new(vec![]),
         fail_first: 1, // first post fails, retry succeeds
+        fail_payment_first: 0,
+        delay_ms: 0,
     });
     let qbo: Arc<dyn tatu_time::accounting::AccountingSync> =
         Arc::new(tatu_time::accounting::QboProvider::new(t.clone()));
@@ -221,5 +235,165 @@ async fn accounting_sync_failure_is_recorded_not_fatal() {
             .as_str()
             .unwrap()
             .starts_with("remote-invoice")
+    );
+}
+
+#[tokio::test]
+async fn concurrent_syncs_post_once_per_invoice_and_provider() {
+    // #512: two syncs racing the same invoice both saw "no synced record" and
+    // both pushed. The lease makes the read-push-record sequence single-flight:
+    // the loser gets 409 and the provider sees exactly one post.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("data")).unwrap();
+    let t = Arc::new(StubTransport {
+        posts: std::sync::Mutex::new(vec![]),
+        fail_first: 0,
+        fail_payment_first: 0,
+        delay_ms: 120, // hold the winner inside the push long enough to race
+    });
+    let qbo: Arc<dyn tatu_time::accounting::AccountingSync> =
+        Arc::new(tatu_time::accounting::QboProvider::new(t.clone()));
+    let app = Client::with_accounting(
+        store,
+        tatu_time::accounting::AccountingRegistry::new(vec![qbo]),
+    )
+    .await;
+
+    let c = new_customer(&app, "Racer", "EUR", 6000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "P1", json!({})).await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(json!({"date":"2026-10-02","customer_id":cid,"project_code":"P1","hours":2})),
+    )
+    .await;
+    let (_s, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":cid,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+    let iid = inv["id"].as_str().unwrap().to_string();
+    json_req(&app, "POST", &format!("/api/invoices/{iid}/issue"), None).await;
+
+    let path = format!("/api/invoices/{iid}/sync");
+    let (first, second) = tokio::join!(
+        json_req(&app, "POST", &path, Some(json!({"provider":"qbo"}))),
+        json_req(&app, "POST", &path, Some(json!({"provider":"qbo"}))),
+    );
+    let mut statuses = [first.0, second.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "one sync wins, the other is refused while the lease is held"
+    );
+    assert_eq!(
+        t.posts.lock().unwrap().len(),
+        1,
+        "the provider received exactly one post"
+    );
+
+    // The lease is released on the way out: a later sync works normally.
+    let (_s, again) = json_req(&app, "POST", &path, Some(json!({"provider":"qbo"}))).await;
+    assert_eq!(again["noop"], true);
+}
+
+#[tokio::test]
+async fn a_payment_retry_carries_the_same_idempotency_key() {
+    // #512: a remote success followed by a lost local record re-posts on
+    // retry. The second delivery must be recognisable as the same payment, so
+    // the provider can dedupe it instead of posting the money twice.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("data")).unwrap();
+    let t = Arc::new(StubTransport {
+        posts: std::sync::Mutex::new(vec![]),
+        fail_first: 0,
+        fail_payment_first: 1, // the first payment push fails, the retry works
+        delay_ms: 0,
+    });
+    let qbo: Arc<dyn tatu_time::accounting::AccountingSync> =
+        Arc::new(tatu_time::accounting::QboProvider::new(t.clone()));
+    let app = Client::with_accounting(
+        store,
+        tatu_time::accounting::AccountingRegistry::new(vec![qbo]),
+    )
+    .await;
+
+    let c = new_customer(&app, "Retry", "EUR", 6000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "P1", json!({})).await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(json!({"date":"2026-10-02","customer_id":cid,"project_code":"P1","hours":2})),
+    )
+    .await;
+    let (_s, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":cid,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+    let iid = inv["id"].as_str().unwrap().to_string();
+    json_req(&app, "POST", &format!("/api/invoices/{iid}/issue"), None).await;
+    json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{iid}/sync"),
+        Some(json!({"provider":"qbo"})),
+    )
+    .await;
+    let (_s, invoice) = json_req(&app, "GET", &format!("/api/invoices/{iid}"), None).await;
+    let number = invoice["number"].as_str().unwrap().to_string();
+    let (_s, paid) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{iid}/pay"),
+        Some(json!({"reference":"bank-transfer"})),
+    )
+    .await;
+    let payment_id = paid["payments"][0]["id"].as_str().unwrap().to_string();
+
+    let path = format!("/api/invoices/{iid}/sync");
+    let (s_fail, failed) = json_req(&app, "POST", &path, Some(json!({"provider":"qbo"}))).await;
+    assert_eq!(s_fail, StatusCode::OK, "{failed}");
+    assert_eq!(failed["record"]["status"], "failed", "{failed}");
+    let (s_ok, synced) = json_req(&app, "POST", &path, Some(json!({"provider":"qbo"}))).await;
+    assert_eq!(s_ok, StatusCode::OK, "{synced}");
+    assert_eq!(synced["record"]["status"], "synced", "{synced}");
+
+    let keys: Vec<String> = t
+        .posts
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path == "payment")
+        .map(|(_, body)| body["synchronized_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        keys.len(),
+        2,
+        "the failed push and the retry both reached the stub"
+    );
+    assert_eq!(
+        keys[0], keys[1],
+        "a retry of the same payment must carry the same idempotency key"
+    );
+    assert_eq!(
+        keys[0],
+        tatu_time::accounting::payment_key(
+            "qbo",
+            &number,
+            &payment_id,
+            paid["payments"][0]["amount_minor"].as_u64().unwrap(),
+            paid["payments"][0]["reference"].as_str().unwrap(),
+        ),
+        "the key is derived from the invoice number and the ledger payment id"
     );
 }

@@ -46,6 +46,9 @@ pub trait AccountingSync: Send + Sync {
     /// a deterministic uuid derived from our invoice number so a retry — or a
     /// second sync of the same invoice — cannot create a duplicate.
     fn push_invoice(&self, doc: &InvoiceDoc, suggested_id: &str) -> Result<String, SyncError>;
+    /// Records one payment against the remote invoice. `key` is the stable
+    /// idempotency key from [`payment_key`]: a re-delivery after an ambiguous
+    /// failure must be recognisable as the same payment (#512).
     fn push_payment(
         &self,
         remote_invoice_id: &str,
@@ -53,6 +56,7 @@ pub trait AccountingSync: Send + Sync {
         currency: &str,
         reference: &str,
         paid_at: Timestamp,
+        key: &str,
     ) -> Result<String, SyncError>;
 }
 
@@ -110,6 +114,64 @@ pub fn registry_from_vault(
 /// Deterministic idempotency key for one invoice on one provider.
 pub fn invoice_key(provider: &str, number: &str) -> String {
     format!("{provider}:{number}")
+}
+
+/// Deterministic idempotency key for one payment on one provider (#512): the
+/// same `(invoice, payment)` always yields the same key, so a re-delivery after
+/// an ambiguous failure (remote accepted, local record lost) is deduped by the
+/// provider instead of posting the money twice.
+pub fn payment_key(
+    provider: &str,
+    number: &str,
+    detail: &str,
+    amount_minor: u64,
+    reference: &str,
+) -> String {
+    // An empty detail is a legacy payment collapsing the invoice total: the
+    // key must stay distinct per payment instead of sharing one "legacy"
+    // bucket — the amount and reference are the stable discriminator.
+    let detail = if detail.is_empty() {
+        format!("legacy-{amount_minor}-{reference}")
+    } else {
+        detail.to_string()
+    };
+    format!("{provider}:{number}:payment:{detail}")
+}
+
+// ------------------------------------------------------------------ leases --
+
+/// In-flight `(provider, invoice)` sync leases (#512).
+///
+/// The ledger write is locked, but the provider push is an HTTP call that no
+/// store lock can span: two concurrent syncs both read "no synced record yet"
+/// and both push the same payment. A lease makes the read-push-record sequence
+/// single-flight per pair, in the same spirit as the UI's `singleFlight`.
+static SYNC_LEASES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// Held for the duration of one sync; dropping it releases the pair.
+pub struct SyncLease {
+    key: String,
+}
+
+impl Drop for SyncLease {
+    fn drop(&mut self) {
+        if let Ok(mut held) = SYNC_LEASES.lock() {
+            held.remove(&self.key);
+        }
+    }
+}
+
+/// Claim the `(provider, invoice)` sync slot. `None` means another sync for the
+/// same pair is in flight and this caller must not push.
+#[must_use]
+pub fn try_lease(provider: &str, invoice: Uuid) -> Option<SyncLease> {
+    let key = format!("{provider}:{invoice}");
+    let mut held = match SYNC_LEASES.lock() {
+        Ok(held) => held,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    held.insert(key.clone()).then(|| SyncLease { key })
 }
 
 // ------------------------------------------------------------------ state --
@@ -205,6 +267,7 @@ impl AccountingSync for QboProvider {
         currency: &str,
         reference: &str,
         paid_at: Timestamp,
+        key: &str,
     ) -> Result<String, SyncError> {
         let body = serde_json::json!({
             "Payment": {
@@ -213,7 +276,11 @@ impl AccountingSync for QboProvider {
                 "CurrencyRef": { "value": currency },
                 "PaymentRefNum": reference,
                 "LinkedTxn": [{ "TxnId": remote_invoice_id }],
-            }
+            },
+            // Idempotency: QBO's real API takes this as a `Request-Id` header;
+            // the transport posts one JSON body, so the key travels here, as
+            // the invoice documents already do (#512).
+            "synchronized_id": key,
         });
         self.transport.post("payment", body)
     }
@@ -249,6 +316,7 @@ impl AccountingSync for XeroProvider {
         currency: &str,
         reference: &str,
         paid_at: Timestamp,
+        key: &str,
     ) -> Result<String, SyncError> {
         let body = serde_json::json!({
             "Payments": [{
@@ -257,7 +325,10 @@ impl AccountingSync for XeroProvider {
                 "CurrencyCode": currency,
                 "Reference": reference,
                 "InvoiceNumber": remote_invoice_id,
-            }]
+            }],
+            // Idempotency (Xero's `Idempotency-Key` header, carried in the body
+            // because the transport posts a single JSON document, #512).
+            "synchronized_id": key,
         });
         self.transport.post("Payments", body)
     }
@@ -465,12 +536,20 @@ impl crate::scheduler::Job for AccountingRetryJob {
                         invoice.paid_at.unwrap_or(now),
                     ),
                 };
+                let key = payment_key(
+                    provider.name(),
+                    &invoice.number,
+                    &rec.detail,
+                    amount,
+                    &reference,
+                );
                 match provider.push_payment(
                     &invoice_rec.remote_id,
                     amount,
                     &invoice.currency.0,
                     &reference,
                     paid_at,
+                    &key,
                 ) {
                     Ok(remote) => {
                         let _ = record_sync(
@@ -677,12 +756,25 @@ mod tests {
         drop(posts);
         let paid_at = jiff::Timestamp::new(1, 0).unwrap();
         let pid = p
-            .push_payment(&remote, 18000, "EUR", "wire:abc", paid_at)
+            .push_payment(
+                &remote,
+                18000,
+                "EUR",
+                "wire:abc",
+                paid_at,
+                "qbo:INV-0042:payment:x",
+            )
             .unwrap();
         assert!(pid.starts_with("remote-payment"));
         assert_eq!(
             t.posts.lock().unwrap()[1].1["Payment"]["TotalAmt"],
             "180.00"
+        );
+        // #512: the payment body carries its idempotency key, so a retry is
+        // recognisable as the same payment.
+        assert_eq!(
+            t.posts.lock().unwrap()[1].1["synchronized_id"],
+            "qbo:INV-0042:payment:x"
         );
     }
 
@@ -718,5 +810,25 @@ mod tests {
     fn idempotency_key_is_stable_per_invoice_and_provider() {
         assert_eq!(invoice_key("qbo", "INV-7"), "qbo:INV-7");
         assert_ne!(invoice_key("qbo", "INV-7"), invoice_key("xero", "INV-7"));
+    }
+
+    #[test]
+    fn legacy_empty_detail_payment_uses_amount_and_reference_as_discriminator() {
+        // #512 follow-up: every empty-detail payment on the same invoice must
+        // get a distinct key (amount + reference are the stable discriminator),
+        // never one shared "legacy" bucket — otherwise a re-delivery dedupes
+        // the wrong payment.
+        let k1 = payment_key("qbo", "INV-7", "", 100, "bank-transfer");
+        let k2 = payment_key("qbo", "INV-7", "", 200, "bank-transfer");
+        let k3 = payment_key("qbo", "INV-7", "real-id", 100, "bank-transfer");
+        assert_ne!(
+            k1, k2,
+            "empty detail for different amounts must not collide"
+        );
+        assert_ne!(
+            k1, k3,
+            "legacy bucket must never collide with a real payment"
+        );
+        assert_eq!(k1, payment_key("qbo", "INV-7", "", 100, "bank-transfer"));
     }
 }

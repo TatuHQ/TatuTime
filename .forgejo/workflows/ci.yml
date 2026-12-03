@@ -11,16 +11,27 @@
 #   * upload-artifact -> dropped. If we want an SBOM it becomes a release asset
 #                        in release.yml, not a 90-day artifact nobody opens.
 #
-# The only moving inputs are two images, both built and hosted on this Forgejo:
-#   forge.ciurleo.com/tatuhq/rust-ci:1.100.0   (rustc, cargo-deny, node; asserts it matches rust-toolchain.toml)
-#   forge.ciurleo.com/tatuhq/ci-base:latest   (docker, trivy, gitleaks, actionlint)
+# The only moving inputs are two images, both built and hosted on this Forgejo
+# and pinned by digest (#513): a tag can be re-pushed under a running pipeline,
+# a digest cannot. Renovate bumps the digests.
+#   forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2…  (rustc, cargo-deny, node; asserts it matches rust-toolchain.toml)
+#   forge.ciurleo.com/tatuhq/ci-base@sha256:28c743ff…          (docker, trivy, gitleaks, actionlint)
 name: CI
 
+# Triggers (#505): pushes only. Forgejo schedules a `pull_request` workflow from
+# the PR's head ref, so the per-job `if: ...fork == false` guards that used to
+# live here could simply be deleted by the PR they were meant to stop — and
+# every job can reach the host's Docker socket. A `push` run always uses the
+# pushed tree, and only someone who can push to this repository can start one.
+# Fork pull requests therefore get no checks at all; that decision lives in
+# ../ci-runner/README.md, outside any pull request.
 on:
-  pull_request: {}
   push:
-    branches: [main]
   workflow_dispatch:
+
+# Every job only reads the repository; publishing uses its own registry token.
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -32,13 +43,10 @@ env:
 
 jobs:
   test:
-    # A fork pull request would run untrusted code on a runner that holds the
-    # Docker socket. Fork PRs therefore get no CI.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2bcab7d679668010c18b55dea81401250adf3a2d2ca070dc3da151c13
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
@@ -85,11 +93,10 @@ jobs:
         run: flock /usr/local/cargo/registry/.lock cargo test --locked --all-targets
 
   gui-test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base@sha256:28c743fffdc7416b4ba407d77efd618646f530b406b37bbfaf6c26ba6b69f0cf
     env:
       MOZ_HEADLESS: '1'
       MOZ_DISABLE_CONTENT_SANDBOX: '1'
@@ -120,7 +127,7 @@ jobs:
             -v forgejo-sccache:/sccache \
             -v forgejo-cargo-registry:/usr/local/cargo/registry \
             -e RUSTC_WRAPPER=sccache -e SCCACHE_DIR=/sccache \
-            forge.ciurleo.com/tatuhq/rust-ci:1.100.0 \
+            forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2bcab7d679668010c18b55dea81401250adf3a2d2ca070dc3da151c13 \
             /usr/bin/flock /usr/local/cargo/registry/.lock cargo build --locked --release
 
       # The browser gate FAILS rather than skips when Firefox or python3 is
@@ -194,11 +201,10 @@ jobs:
           fi
 
   deps:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     container:
-      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0
+      image: forge.ciurleo.com/tatuhq/rust-ci:1.100.0@sha256:6fd6eef2bcab7d679668010c18b55dea81401250adf3a2d2ca070dc3da151c13
       volumes:
         - forgejo-cargo-registry:/usr/local/cargo/registry
     env:
@@ -232,11 +238,10 @@ jobs:
           npm audit --audit-level=high
 
   secrets:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 30
     container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base@sha256:28c743fffdc7416b4ba407d77efd618646f530b406b37bbfaf6c26ba6b69f0cf
     steps:
       # No --depth here: gitleaks walks the commit ancestry, so this job needs
       # the history rather than one commit.
@@ -259,11 +264,10 @@ jobs:
         run: actionlint -color .forgejo/workflows/*.yml
 
   image:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false
     runs-on: [self-hosted, Linux, X64]
     timeout-minutes: 45
     container:
-      image: forge.ciurleo.com/tatuhq/ci-base:latest
+      image: forge.ciurleo.com/tatuhq/ci-base@sha256:28c743fffdc7416b4ba407d77efd618646f530b406b37bbfaf6c26ba6b69f0cf
       volumes:
         - forgejo-trivy-cache:/root/.cache/trivy
     steps:

@@ -70,8 +70,7 @@ impl Store {
         invoice.subject = subject;
         invoice.terms = terms;
         invoice.pdf = Some(hint);
-        write_json(&self.doc_path::<Invoice>(&id.to_string()), &invoice)?;
-        self.invalidate_lock_snapshot();
+        self.write_doc_locked(&invoice)?;
         Ok(invoice)
     }
 
@@ -142,7 +141,7 @@ impl Store {
         }
         let archived = std::fs::read(&path)?;
         invoice.pdf = Some(pdf_hint(&invoice.number, &archived, now));
-        write_json(&self.doc_path::<Invoice>(&id.to_string()), &invoice)?;
+        self.write_doc_locked(&invoice)?;
         Ok(invoice)
     }
 
@@ -188,15 +187,18 @@ impl Store {
             let archived = std::fs::read(&pdf_path)?;
             revision.pdf = Some(pdf_hint(&revision.number, &archived, now));
         }
-        write_json(&revision_path, &revision)?;
+        self.write_doc_locked(&revision)?;
         original.superseded_by = Some(revision.id);
-        if let Err(error) = write_json(&original_path, &original) {
+        if let Err(error) = self.write_doc_locked(&original) {
             // The original is the record of authority: leave it untouched and
             // remove everything the failed revision wrote.
             let _ = std::fs::remove_file(&revision_path);
             if pdf.is_some() {
                 let _ = std::fs::remove_file(&pdf_path);
             }
+            // The revision write above bumped the generation; the rollback
+            // removed a document too, so drop the snapshot again (#510).
+            self.invalidate_lock_snapshot();
             return Err(error);
         }
         self.index_invoice_locked(&original)?;
@@ -291,7 +293,7 @@ impl Store {
         } else {
             invoice.status = InvoiceStatus::PartlyPaid;
         }
-        write_json(&path, &invoice)?;
+        self.write_doc_locked(&invoice)?;
         Ok(invoice)
     }
 
@@ -321,7 +323,7 @@ impl Store {
         invoice.status = InvoiceStatus::WrittenOff;
         invoice.write_off_reason = reason.trim().to_string();
         invoice.written_off_at = Some(now);
-        write_json(&path, &invoice)?;
+        self.write_doc_locked(&invoice)?;
         Ok(invoice)
     }
 
@@ -630,6 +632,51 @@ mod txn_tests {
             ),
             Err(StoreError::Conflict(_))
         ));
+    }
+
+    /// #510: the memoized lock snapshot is keyed on the source directories'
+    /// stamps *and* a write generation. A revision writes two invoice
+    /// documents; on a filesystem whose directory mtime does not move (1 s
+    /// granularity), only the generation can tell the cache its answer is
+    /// stale. Freeze the stamp back to what the cache saw and the frozen entry
+    /// must still be reported frozen — otherwise an issued correction leaves
+    /// its lines editable, the #255 bug on the documents that matter most.
+    #[test]
+    fn a_revision_invalidates_a_snapshot_whose_stamp_is_frozen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        let entry_id = Uuid::new_v4();
+
+        let original = store.create_invoice(invoice()).unwrap();
+        // Warm the cache: the entry is not on any invoice yet.
+        let warm = store.lock_snapshot().unwrap();
+        assert!(!warm.invoiced_entries.contains_key(&entry_id));
+
+        let stamp = std::fs::metadata(store.doc_dir::<Invoice>())
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        let mut revision = invoice();
+        revision.status = InvoiceStatus::Issued;
+        revision.lines[0].entry_id = Some(entry_id);
+        store
+            .create_invoice_revision(original.id, revision, None, Timestamp::now())
+            .unwrap();
+
+        // Force the exact situation a coarse-mtime filesystem produces: the
+        // directory stamp the cache holds is still current.
+        std::fs::File::open(store.doc_dir::<Invoice>())
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+
+        let after = store.lock_snapshot().unwrap();
+        assert!(
+            after.invoiced_entries.contains_key(&entry_id),
+            "a revision must not leave its lines editable through a stale snapshot"
+        );
+        assert!(after.invoiced_entries.contains_key(&entry_id));
     }
 
     #[test]

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { loadAppSource } from './load-app.mjs';
-import { waitFor } from './wait-for.mjs';
+import { waitFor, yieldToEventLoop } from './wait-for.mjs';
 
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 const app = loadAppSource();
@@ -200,6 +200,51 @@ test('the unbilled report lists hours and billable amount per currency', async (
   await waitFor(() => document.getElementById('report-chart-section').hidden === false, {
     message: 'the monthly chart section to return',
   });
+  dom.window.close();
+});
+
+test('a slow response never paints over the report the user switched to', async () => {
+  // #507: two runs raced and the later *completion* won, so the panel could
+  // show one report's table under another report's name (and a third report's
+  // CSV link). The guard makes the last *request* the one that renders.
+  const { dom, document, rp } = setup();
+  const pending = [];
+  rp.api.get = (path) => new Promise((resolve) => pending.push({ path, resolve }));
+
+  document.getElementById('report-from').value = '2026-10-01';
+  document.getElementById('report-to').value = '2026-11-30';
+  const slow = rp.runReport();
+  await waitFor(() => pending.length === 1, { message: 'the monthly request to start' });
+
+  // Switch reports before the monthly response arrives.
+  rp.selectReport('unbilled');
+  const fast = rp.runReport();
+  await waitFor(() => pending.length === 2, { message: 'the unbilled request to start' });
+
+  pending[1].resolve(unbilledFixture());
+  await fast;
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 2, {
+    message: 'the unbilled rows to render',
+  });
+  const unbilledHeader = [...document.querySelectorAll('#report-table-head th')].map((th) => th.textContent);
+
+  // The abandoned monthly response lands last: it must paint nothing.
+  pending[0].resolve(fixture());
+  await slow;
+  await yieldToEventLoop();
+
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-table-head th')].map((th) => th.textContent),
+    unbilledHeader,
+    'the abandoned monthly payload must not replace the unbilled table',
+  );
+  assert.equal(document.querySelector('#report-table tbody tr th').textContent, 'TatuTime / P1');
+  assert.equal(document.getElementById('report-total').textContent,
+    '3.00 h unbilled \u00b7 EUR 120.00 \u00b7 USD 90.00');
+  assert.equal(document.getElementById('csv-link').hidden, true,
+    'the abandoned monthly link must not appear over the unbilled report');
+  assert.doesNotMatch(document.getElementById('live-region').textContent, /Time by month/,
+    'a stale response is never announced');
   dom.window.close();
 });
 

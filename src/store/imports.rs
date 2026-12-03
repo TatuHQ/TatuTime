@@ -530,7 +530,6 @@ impl Store {
                 if path.exists() {
                     continue;
                 }
-                self.ensure_capacity::<Customer>()?;
                 let customer: Customer = serde_json::from_value(serde_json::json!({
                     "id": cid,
                     "name": name,
@@ -547,6 +546,18 @@ impl Store {
                 ));
                 customer_ids.push(cid);
             }
+        }
+        if !customer_ids.is_empty() {
+            // #515: every create above saw the same on-disk count, so the cap
+            // must be checked against the batch, not per document. The guard
+            // set below (customers, categories, invoices, expenses) is the
+            // COMPLETE set of `MAX_DOCS`-capped collections a batch writes:
+            // the cap guards the flat document directories, while a batch's
+            // entries live in day folders and its projects/tasks in per-customer
+            // and per-project subfolders — none of which is capped on any write
+            // path (`put_entry`/`put_project`/`put_task` never check capacity),
+            // so their omission here is by design, not an oversight.
+            self.ensure_capacity_for::<Customer>(customer_ids.len())?;
         }
         for choice in &batch.choices.projects {
             if let crate::domain::ProjectChoice::Create {
@@ -671,7 +682,6 @@ impl Store {
                 if path.exists() {
                     continue;
                 }
-                self.ensure_capacity::<Category>()?;
                 let category = Category {
                     id: cid,
                     name: name.clone(),
@@ -686,6 +696,9 @@ impl Store {
                 ));
                 category_ids.push(cid);
             }
+        }
+        if !category_ids.is_empty() {
+            self.ensure_capacity_for::<Category>(category_ids.len())?;
         }
 
         let mut entry_ids = Vec::new();
@@ -947,10 +960,10 @@ impl Store {
         }
 
         if !new_invoices.is_empty() {
-            self.ensure_capacity::<Invoice>()?;
+            self.ensure_capacity_for::<Invoice>(new_invoices.len())?;
         }
         if !new_expenses.is_empty() {
-            self.ensure_capacity::<Expense>()?;
+            self.ensure_capacity_for::<Expense>(new_expenses.len())?;
         }
 
         let sidecars = self.capture_import_sidecars()?;
@@ -1810,5 +1823,120 @@ mod tests {
             .unwrap();
         assert_eq!(outcome.entries.len(), 1);
         assert_eq!(store.list_all_entries().unwrap().len(), 1);
+    }
+
+    /// #515: a batch is one write, so `MAX_DOCS` is checked for the whole
+    /// batch. The old per-create check compared every create with the same
+    /// on-disk count, so N creates into a collection at `MAX_DOCS - 1` all
+    /// passed and the directory ended up past the cap. Below are every capped
+    /// collection a batch writes — entries, projects and tasks have no cap to
+    /// hold, as recorded in `Store::commit_import`.
+    #[test]
+    fn the_capacity_guard_counts_every_capped_collection_by_the_batch() {
+        // The fixture already holds one customer and one category.
+        let (_dir, store, _cid, _uid, _cat) = fixture();
+        let store = store.with_max_docs(2);
+        // Exactly filling the cap is allowed, for every capped collection.
+        store.ensure_capacity_for::<Customer>(1).unwrap();
+        store.ensure_capacity_for::<Category>(1).unwrap();
+        store.ensure_capacity_for::<Invoice>(2).unwrap();
+        store.ensure_capacity_for::<Expense>(2).unwrap();
+        // One document past the cap is refused, not written one at a time.
+        for err in [
+            store.ensure_capacity_for::<Customer>(2).unwrap_err(),
+            store.ensure_capacity_for::<Category>(2).unwrap_err(),
+            store.ensure_capacity_for::<Invoice>(3).unwrap_err(),
+            store.ensure_capacity_for::<Expense>(3).unwrap_err(),
+        ] {
+            assert!(matches!(err, StoreError::TooManyItems), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn a_batch_that_would_cross_the_cap_is_refused_without_writing() {
+        let (_dir, store, cid, uid, cat) = fixture();
+        // One customer (Acme) and one category (Travel) exist; the cap leaves
+        // room for one more of each, and the batch creates two.
+        let store = store.with_max_docs(2);
+        let id = Uuid::new_v4();
+        let mut picking = choices(cid, uid, cat);
+        for (client, name) in [("Globex", "Globex"), ("Initech", "Initech")] {
+            picking.customers.push(CustomerChoice::Create {
+                source_client: client.into(),
+                name: name.into(),
+                currency: Currency("EUR".into()),
+                default_rate_minor: 7000,
+            });
+            picking.categories.push(CategoryChoice::Create {
+                source_category: name.into(),
+                name: name.into(),
+                billable: true,
+            });
+        }
+        store.create_import_batch(batch(id, picking)).unwrap();
+        store
+            .stage_import_source(
+                id,
+                ImportKind::Time,
+                "time.csv",
+                csv().as_bytes(),
+                Timestamp::now(),
+            )
+            .unwrap();
+        let preview = store.import_preview(id).unwrap();
+        assert!(preview.ready, "{:?}", preview.issues);
+
+        let err = store
+            .commit_import(id, &preview.revision, Timestamp::now())
+            .expect_err("1 existing + 2 new documents cannot fit a cap of 2");
+        assert!(matches!(err, StoreError::TooManyItems), "{err:?}");
+        // Refused before the journal, so nothing was written and the batch is
+        // still a draft the admin can retry after raising the cap or trimming.
+        assert_eq!(store.list_customers().unwrap().len(), 1);
+        assert_eq!(store.list_categories().unwrap().len(), 1);
+        assert!(store.list_all_entries().unwrap().is_empty());
+        assert!(!store.import_journal_path(id).exists());
+        let after = store.get_import_batch(id).unwrap().unwrap();
+        assert_eq!(after.state, ImportBatchState::Draft);
+        assert!(after.commit.is_none());
+    }
+
+    #[test]
+    fn a_batch_that_exactly_fills_the_cap_succeeds() {
+        let (_dir, store, cid, uid, cat) = fixture();
+        // Room for exactly two more customers and two more categories.
+        let store = store.with_max_docs(3);
+        let id = Uuid::new_v4();
+        let mut picking = choices(cid, uid, cat);
+        for (client, name) in [("Globex", "Globex"), ("Initech", "Initech")] {
+            picking.customers.push(CustomerChoice::Create {
+                source_client: client.into(),
+                name: name.into(),
+                currency: Currency("EUR".into()),
+                default_rate_minor: 7000,
+            });
+            picking.categories.push(CategoryChoice::Create {
+                source_category: name.into(),
+                name: name.into(),
+                billable: true,
+            });
+        }
+        store.create_import_batch(batch(id, picking)).unwrap();
+        store
+            .stage_import_source(
+                id,
+                ImportKind::Time,
+                "time.csv",
+                csv().as_bytes(),
+                Timestamp::now(),
+            )
+            .unwrap();
+        let preview = store.import_preview(id).unwrap();
+        assert!(preview.ready, "{:?}", preview.issues);
+        store
+            .commit_import(id, &preview.revision, Timestamp::now())
+            .unwrap();
+        assert_eq!(store.list_customers().unwrap().len(), 3);
+        assert_eq!(store.list_categories().unwrap().len(), 3);
     }
 }

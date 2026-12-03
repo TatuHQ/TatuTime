@@ -15,6 +15,11 @@ on:
   push:
     branches: [main]
 
+# The release call creates the tag and the release through the API with
+# GITHUB_TOKEN, so this workflow needs write access — and nothing else (#513).
+permissions:
+  contents: write
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

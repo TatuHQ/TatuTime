@@ -104,8 +104,22 @@ impl Store {
         if !path.exists() {
             self.ensure_capacity::<T>()?;
         }
+        self.write_doc_locked(value)
+    }
+
+    /// The one write path for a document that lives in a lock-source
+    /// collection: atomic write, then drop the memoized lock snapshot (#255).
+    ///
+    /// The generation bump is the only thing that makes the cache correct when
+    /// the filesystem stamp does not move — a coarse-mtime filesystem, a
+    /// restored directory, or a write that lands in the same second as the
+    /// cached scan. Every invoice/submission/claim writer goes through here so
+    /// a new writer cannot forget it (#510: `create_invoice_revision` wrote
+    /// both documents and left the old snapshot saying "these entries are
+    /// free").
+    pub(super) fn write_doc_locked<T: Entity>(&self, value: &T) -> Result<(), StoreError> {
         std::fs::create_dir_all(self.doc_dir::<T>())?;
-        write_json(&path, value)?;
+        write_json(&self.doc_path::<T>(&value.id()), value)?;
         if matches!(T::DIR, "invoices" | "submissions" | "claims") {
             self.invalidate_lock_snapshot();
         }
@@ -118,7 +132,20 @@ impl Store {
     /// one unit. Reads never consult this: an over-cap directory is still
     /// listed in full, so a pre-existing one stays recoverable.
     pub(super) fn ensure_capacity<T: Entity>(&self) -> Result<(), StoreError> {
-        if doc_count(&self.doc_dir::<T>())? >= self.max_docs {
+        self.ensure_capacity_for::<T>(1)
+    }
+
+    /// [`Self::ensure_capacity`] for a batch that writes `additional` new
+    /// documents (#515). A batch commit checks each create against the count
+    /// already on disk, which is the same count for all of them: N creates
+    /// into a collection at `MAX_DOCS - 1` all passed and the directory ended
+    /// up past the cap. The batch is one write, so it is checked as one.
+    pub(super) fn ensure_capacity_for<T: Entity>(
+        &self,
+        additional: usize,
+    ) -> Result<(), StoreError> {
+        let fits = doc_count(&self.doc_dir::<T>())?.saturating_add(additional) <= self.max_docs;
+        if !fits {
             return Err(StoreError::TooManyItems);
         }
         Ok(())
@@ -222,7 +249,10 @@ pub(super) fn doc_count(dir: &Path) -> Result<usize, StoreError> {
     if !dir_exists(dir)? {
         return Ok(0);
     }
-    Ok(dir_entries(dir)?.len())
+    // A document is a `<id>.json` file. `customers/` also holds one child
+    // directory per customer (their `projects/`), and counting those made the
+    // QA-05 cap over-count by one per customer with a project (#515).
+    Ok(json_stems(&dir_entries(dir)?).len())
 }
 
 /// The `<id>` stems of every `.json` document among `paths` (a directory

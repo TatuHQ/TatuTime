@@ -239,7 +239,12 @@ pub async fn sso_assertion(
     let identity = idp.verify(&input.payload, &input.signature).map_err(|e| {
         app.rate.record_failure(&rate_key);
         match e {
-            crate::sso::SsoError::BadSignature | crate::sso::SsoError::Expired => ApiError::new(
+            // #508: a replayed assertion is an authentication failure, not a
+            // malformed request — same answer as a forged one, and the same
+            // rate-limit treatment (a replay is a strong attack signal).
+            crate::sso::SsoError::BadSignature
+            | crate::sso::SsoError::Expired
+            | crate::sso::SsoError::Replayed => ApiError::new(
                 StatusCode::UNAUTHORIZED,
                 "sso_invalid",
                 "assertion failed verification",

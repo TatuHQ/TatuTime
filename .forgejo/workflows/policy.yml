@@ -11,11 +11,24 @@ name: Policy
 # Forgejo has no organisation-wide "required workflow" feature, so the check is
 # enforced twice: it fails on every push, and branch protection on `main`
 # requires this context before a pull request can merge.
+# Pushes only, for the same reason as ci.yml (#505): a `pull_request` workflow
+# runs from the PR's head ref, and this job's checkout would then execute the
+# PR's own tree. Every branch is checked on push; `main` still gates the merge
+# through branch protection's required `policy` context.
 on:
   push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two pushes to the same ref back to back (a fast follow-up, an amend) would
+# otherwise stack identical policy runs on the self-hosted runner. Only the
+# newest state of the branch matters for this gate, so the older run is
+# cancelled, the same shape as ci.yml.
+concurrency:
+  group: policy-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   policy:
