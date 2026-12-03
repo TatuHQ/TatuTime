@@ -107,7 +107,25 @@ the pinned job images.
 | `deps` | `cargo deny check advisories licenses sources bans` |
 | `gui-test` | Builds the release binary, runs the real-browser gate twice (embedded and `--dev-web-dir`), then the jsdom/contrast/live suites |
 | `secrets` | Runs gitleaks over the full git history and lints the workflow files with actionlint |
-| `image` | Builds the container, scans it with Trivy (CRITICAL/HIGH, fixed findings only, honouring `.trivyignore`) and publishes it on pushes to `main`. This replaces the standalone `container-scan.yml`; branch protection requires `CI / image (pull_request)` |
+| `image` | Builds the container, scans it with Trivy (CRITICAL/HIGH, fixed findings only, honouring `.trivyignore`) and publishes it on pushes to `main`. This replaces the standalone `container-scan.yml`; branch protection requires `CI / image (push)` — see [the merge gate](#the-merge-gate) |
+
+### The merge gate
+
+Workflows run **on push only** (#505): a `pull_request` run is scheduled from the
+PR's head ref, so the pull request decides whether the in-file guards exist, and
+every job can reach the self-hosted runner's Docker socket. Fork pull requests
+therefore get no checks at all, and branch protection on `main` requires the
+`(push)` contexts — a `(pull_request)` context can never be satisfied.
+
+Forgejo can report branch protection but 17.0.2 has no endpoint that writes it, so
+the required list lives in
+[`.forgejo/required-checks.txt`](../.forgejo/required-checks.txt). The `policy`
+job in [`.forgejo/workflows/policy.yml`](../.forgejo/workflows/policy.yml) fails
+when a listed context has no workflow job behind it (renamed job, renamed
+workflow, deleted job) and when any workflow regains a `pull_request:` trigger
+(#518). Renaming a job or a workflow means editing that file **and**
+Settings → Branches → `main`; doing only the first leaves every check green and
+every merge refused with `Not all required status checks successful`.
 
 The shared testing rules are references, not duplicated here:
 [`AgentRules/test/unit.md`](../AgentRules/test/unit.md),

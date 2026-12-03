@@ -24,7 +24,9 @@ name: CI
 # every job can reach the host's Docker socket. A `push` run always uses the
 # pushed tree, and only someone who can push to this repository can start one.
 # Fork pull requests therefore get no checks at all; that decision lives in
-# ../ci-runner/README.md, outside any pull request.
+# ../ci-runner/README.md, outside any pull request. Branch protection requires
+# the `(push)` contexts pinned in ../required-checks.txt, which `policy` diffs
+# against these job names (#518).
 on:
   push:
   workflow_dispatch:
