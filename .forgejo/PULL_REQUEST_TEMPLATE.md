@@ -30,6 +30,10 @@ Closes #NNN
 - [ ] `Cargo.toml` (and `Cargo.lock`) version bumped: the crate version **is** the
       release version, and `release.yml` tags the commit that lands in `main` as
       `v<version>`. A merge without a bump is released as `v<version>+<sha>`.
+- [ ] `openapi.json` → `info.version` bumped to the same number. The spec is served
+      from the checked-in file, so it documents whichever build it was committed
+      with; `contract_info_version_matches_the_crate` fails the suite when the two
+      drift (#523). Bump all three files in one commit.
 
 ## Do not forget
 

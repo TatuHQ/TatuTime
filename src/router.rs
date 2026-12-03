@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -24,6 +24,7 @@ pub fn build_router(state: AppState) -> Router {
     // under `/api` so the top-level paths are free for GUI page routes (e.g.
     // `/timesheets/week`, `/settings/users`). The GUI assets (fallback) are
     // public so the login screen can load.
+    let secure_cookies = state.session.secure();
     let meta = Router::new()
         .route("/healthz", get(api::healthz))
         .route("/openapi.json", get(openapi))
@@ -376,7 +377,16 @@ pub fn build_router(state: AppState) -> Router {
         .route("/_dev/reload.js", get(dev_reload_script))
         .fallback(static_assets)
         .layer(axum::middleware::from_fn(csrf_guard))
-        .layer(axum::middleware::from_fn(security_headers))
+        // The HSTS header below is gated on the same axis as the session cookie's
+        // `Secure` flag: `Strict-Transport-Security` is meaningless (and, sent
+        // over plain HTTP, ignored by every browser) unless the deployment is
+        // HTTPS-fronted, which is exactly what `TATU_SECURE_COOKIES` asserts.
+        // The flag is a constant for the process, so it is read once here rather
+        // than per request.
+        .layer(axum::middleware::from_fn_with_state(
+            secure_cookies,
+            security_headers,
+        ))
         // Two caps, one number: axum's own body limit is what `Bytes` (and so
         // `ValidJson`) extracts under — its 2 MB default has to be lifted too, or
         // the extractor answers `400 failed to read the request body` before the
@@ -531,35 +541,93 @@ async fn json_method_not_allowed(
 /// Baseline security response headers (#48). Swagger UI is vendored under
 /// web/ (review A9), so no third-party origin can execute in the admin GUI's
 /// cookie scope — the CSP is strictly 'self'.
+///
+/// The state is the session cookie's `Secure` flag: `Strict-Transport-Security`
+/// is only sent when the deployment declares itself HTTPS-fronted, so a plain
+/// HTTP LAN serving (`TATU_SECURE_COOKIES=0`) cannot pin a HSTS entry for a host
+/// it does not serve over TLS.
 async fn security_headers(
+    secure: axum::extract::State<bool>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::http::header::{
-        CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+        CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
+        X_FRAME_OPTIONS,
     };
+    // Asked before the inner service runs: `req` is consumed by `next.run`, and
+    // the paths that must not be cached are chosen from the request, not the
+    // response.
+    let path = req.uri().path();
+    // The API answers from live file state, so an answer must never be
+    // reconstructible from a cache: a shared proxy or a corporate browser
+    // cache could otherwise serve a stale register or a stale `403` tier
+    // answer. Scoped on purpose — the GUI's static assets answer their own
+    // `Cache-Control` from `assets.rs` (`no-cache` for images and fonts, so a
+    // deploy revalidates them instead of re-downloading the whole vendor tree
+    // on every view), and an unconditional `no-store` here would clobber it.
+    let no_store =
+        path == "/api" || path.starts_with("/api/") || path == "/docs" || path == "/openapi.json";
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(X_CONTENT_TYPE_OPTIONS, "nosniff".parse().expect("static"));
     h.insert(REFERRER_POLICY, "no-referrer".parse().expect("static"));
     h.insert(X_FRAME_OPTIONS, "DENY".parse().expect("static"));
+    // Never advertise this single-company timesheet system to a crawler or a
+    // search engine: the app is meant to be reachable from a LAN, not indexed.
+    h.insert(
+        "x-robots-tag".parse::<HeaderName>().expect("static"),
+        "noindex, nofollow".parse().expect("static"),
+    );
+    // Features the app never uses (`web/` calls no `navigator.*` API and vendors
+    // its own Swagger UI), disabled for the document *and* every embedded
+    // context. Left at their defaults on purpose: `fullscreen` and the media
+    // policies are inherited by the pdf.js viewer iframe (`frame-src 'self'
+    // blob:`), and restricting them would disable a control the GUI does not
+    // itself touch.
+    h.insert(
+        "permissions-policy".parse::<HeaderName>().expect("static"),
+        "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+            .parse()
+            .expect("static"),
+    );
     h.insert(
         CONTENT_SECURITY_POLICY,
         "default-src 'self'; script-src 'self'; \
          style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
          font-src 'self'; connect-src 'self'; frame-ancestors 'none'; \
          base-uri 'self'; form-action 'self'; \
+         object-src 'none'; worker-src 'self'; \
          frame-src 'self' blob:"
             .parse()
             .expect("static"),
     );
+    if *secure {
+        h.insert(
+            "strict-transport-security"
+                .parse::<HeaderName>()
+                .expect("static"),
+            "max-age=63072000; includeSubDomains"
+                .parse()
+                .expect("static"),
+        );
+    }
+    if no_store {
+        // `no-store` alone: `private`/`max-age=0` would still let a cache hold
+        // the response, which is the opposite of what an authenticated answer
+        // about other people's timesheets needs. The GUI's own `index.html`
+        // already answers `no-store` from `assets.rs`; this covers the API
+        // surface that grew up without it.
+        h.insert(CACHE_CONTROL, "no-store".parse().expect("static"));
+    }
     res
 }
 
 /// CSRF guard (#46): mutating requests must carry the `X-CSRF-Protection: 1`
-/// header. Combined with the SameSite=Lax session cookie, a cross-site form
-/// post cannot pass. The pre-auth login/bootstrap endpoints are exempt (no
-/// session to abuse yet).
+/// header, and when the browser says where it was, that origin must be the
+/// host the request was addressed by. Combined with the SameSite=Lax session
+/// cookie, a cross-site form post cannot pass. The pre-auth login/bootstrap
+/// endpoints are exempt (no session to abuse yet).
 async fn csrf_guard(
     req: axum::extract::Request,
     next: axum::middleware::Next,
@@ -589,6 +657,106 @@ async fn csrf_guard(
             )
                 .into_response();
         }
+        // Second, independent check on the same request. The header proves
+        // the caller could set a custom header, which a cross-origin page
+        // cannot (there is no CORS middleware here, and a browser filters a
+        // non-simple header off a cross-origin request before it leaves) —
+        // but it does not prove *which origin* that script ran in. An
+        // injected script, or a neighbour that shares the cookie scope, can
+        // mint the header. `Origin` answers that: the browser sets it on every
+        // non-GET from page script and page script cannot change it. It is
+        // absent for same-origin requests in older browsers and for every
+        // non-browser client (`curl`, the in-process tests), which has no
+        // ambient session cookie to abuse — so absence is allowed, and the
+        // header check above is what still covers those callers.
+        let origin = req.headers().get("origin").and_then(|v| v.to_str().ok());
+        let host = addressed_host(&req);
+        // Both must be present to compare: no `Origin` means a non-browser
+        // client (the header check above governs it), and no host at all is only
+        // reachable from a synthetic in-process request.
+        let cross_site = match (origin, host) {
+            (Some(origin), Some(host)) => !origin_matches_host(origin, host.as_str()),
+            _ => false,
+        };
+        if cross_site {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": {
+                        "code": "csrf",
+                        "message": "cross-site request",
+                    }
+                })),
+            )
+                .into_response();
+        }
     }
     next.run(req).await
+}
+
+/// The host the request was addressed by: the `Host` header, else the request
+/// authority (HTTP/2 carries it there instead of as a header). `Host` is a
+/// forbidden header name, so no page script — same-origin or not — can forge
+/// it; a reverse proxy must therefore forward the client's `Host` rather
+/// than rewrite it to the upstream address (nginx `$http_host`, Caddy's
+/// default), or a legitimate browser mutation gets a `403`.
+/// `X-Forwarded-Host` is deliberately **not** consulted: unlike `Host`, it
+/// can be set by a cross-origin caller, so trusting it would let an attacker
+/// name whatever host the check needs. `None` when the request carries
+/// neither, which only a synthetic request (the in-process tests) can do.
+fn addressed_host(req: &axum::extract::Request) -> Option<String> {
+    if let Some(value) = req.headers().get("host").and_then(|v| v.to_str().ok()) {
+        return Some(value.to_string());
+    }
+    if let Some(authority) = req.uri().authority() {
+        let host = authority.host();
+        return match authority.port_u16() {
+            Some(port) => Some(format!("{host}:{port}")),
+            None => Some(host.to_string()),
+        };
+    }
+    None
+}
+
+/// True when the `Origin` a browser sends names the host the request was
+/// addressed by. An `Origin` with no scheme (`null`, from a sandboxed or
+/// `data:` context) is not this host. The port is compared after filling in
+/// the scheme's default on both sides, so `https://app.example` matches
+/// `Host: app.example`; a *different* port on the same host is a mismatch,
+/// because a session cookie is scoped by host alone and a service on
+/// another port of that host could otherwise ride it.
+fn origin_matches_host(origin: &str, host: &str) -> bool {
+    let (scheme, authority) = match origin.split_once("://") {
+        None => return false, // `Origin: null`, sent by a sandboxed or `data:` context, is never this host
+        Some((scheme, authority)) => (scheme, authority),
+    };
+    let default = scheme_default(scheme);
+    let (o_host, o_port) = split_host_port(authority, default);
+    let (h_host, h_port) = split_host_port(host, default);
+    o_host.eq_ignore_ascii_case(h_host) && o_port == h_port
+}
+
+/// The port a browser leaves implicit for that scheme.
+fn scheme_default(scheme: &str) -> &'static str {
+    if scheme.eq_ignore_ascii_case("https") {
+        "443"
+    } else {
+        "80"
+    }
+}
+
+/// Split `host[:port]`, tolerating a bracketed IPv6 literal whose own colons
+/// are not a port separator: the port is what follows the *last* colon only
+/// when that is all digits.
+fn split_host_port<'a>(value: &'a str, default: &'a str) -> (&'a str, &'a str) {
+    let at = match value.rfind(':') {
+        None => return (value, default),
+        Some(at) => at,
+    };
+    let port = &value[at + 1..];
+    if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+        (&value[..at], port)
+    } else {
+        (value, default)
+    }
 }

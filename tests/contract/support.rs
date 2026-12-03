@@ -180,6 +180,22 @@ pub(crate) async fn app() -> (Client, tempfile::TempDir) {
     (Client::new(store, None).await, dir)
 }
 
+/// Same router, with the session cookie's `Secure` flag **on** — the axis
+/// `Strict-Transport-Security` is gated on, so the pair of helpers is what
+/// pins that gate in both directions.
+pub(crate) async fn app_secure_cookies() -> (Client, tempfile::TempDir) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(dir.path().join("data")).expect("store");
+    let session = Arc::new(Session::new(
+        b"test-session-secret-0000000000000032".to_vec(),
+        3600,
+        true,
+    ));
+    let recorder = Arc::new(tatu_time::email::RecordingEmailSender::default());
+    let state = AppState::with_session(store, session).with_email(recorder.clone());
+    (client_for_state(state, recorder).await, dir)
+}
+
 /// Wrap a **pre-built** `AppState` in a router plus an authenticated admin
 /// session. Vault-enabled tests build their own state through
 /// `AppState::boot(...)` and hand it here; `recorder` is the transport they

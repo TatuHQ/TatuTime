@@ -65,6 +65,131 @@ async fn security_headers_present() {
         csp.contains("frame-src 'self' blob:"),
         "the receipt preview needs its own frame source: {csp}"
     );
+    // No plugin/flash surface in the vendored GUI, and every worker the app
+    // runs (pdf.js) is same-origin: an injected `<object>` can no longer
+    // load attacker bytes, and a worker cannot be minted from a blob.
+    assert!(
+        csp.contains("object-src 'none'"),
+        "plugins are never needed: {csp}"
+    );
+    assert!(
+        csp.contains("worker-src 'self'"),
+        "the vendored pdf worker is same-origin: {csp}"
+    );
+    // Device-capability lockdown: `web/` calls no `navigator.*` API at all.
+    assert_eq!(
+        h.get("permissions-policy").and_then(|v| v.to_str().ok()),
+        Some("camera=(), microphone=(), geolocation=(), interest-cohort=()")
+    );
+    assert_eq!(
+        h.get("x-robots-tag").and_then(|v| v.to_str().ok()),
+        Some("noindex, nofollow")
+    );
+    // `TATU_SECURE_COOKIES` is off in the default test client, so the router
+    // must not pin a HSTS entry for a host it declares it serves over plain
+    // HTTP. The on-side of that gate is `hsts_follows_the_secure_cookie_axis`.
+    assert!(h.get("strict-transport-security").is_none());
+    // `/healthz` is a root path, not an API answer: the `no-store` rule below
+    // is scoped, and this pins that it stayed scoped.
+    assert!(h.get(header::CACHE_CONTROL).is_none());
+}
+
+#[tokio::test]
+async fn api_and_spec_paths_answer_no_store() {
+    let (client, _d) = app().await;
+    for (uri, authenticated) in [
+        ("/api/customers", true),
+        ("/docs", false),
+        ("/openapi.json", false),
+    ] {
+        let mut b = Request::builder().method("GET").uri(uri);
+        if authenticated {
+            b = b.header(header::COOKIE, &client.cookie);
+        }
+        let res = client
+            .router
+            .clone()
+            .oneshot(b.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            res.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "{uri}",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_static_asset_keeps_its_own_cache_directive() {
+    // `security_headers` is an *outer* layer, so an unconditional `no-store`
+    // would land on top of the asset rule and turn every font and image into a
+    // fresh download on each view. `assets.rs` says `no-cache` for a font
+    // (revalidate, do not re-download); that is the value this pins.
+    let (client, _d) = app().await;
+    let res = client
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/vendor/ubuntu/f1ea362b-Ubuntu-wdth-wght--latin-v0.896a.woff2")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-cache")
+    );
+    assert_eq!(
+        res.headers()
+            .get("x-robots-tag")
+            .and_then(|v| v.to_str().ok()),
+        Some("noindex, nofollow"),
+        "the baseline headers still cover the asset",
+    );
+}
+
+#[tokio::test]
+async fn hsts_follows_the_secure_cookie_axis() {
+    // `TATU_SECURE_COOKIES=1` is the deployment's own claim that it is
+    // HTTPS-fronted, so only then may it pin the host in every browser that
+    // visits it. The off-side is asserted in `security_headers_present`.
+    let (client, _d) = app_secure_cookies().await;
+    let res = client
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/customers")
+                .header(header::COOKIE, &client.cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        res.headers()
+            .get("strict-transport-security")
+            .and_then(|v| v.to_str().ok()),
+        Some("max-age=63072000; includeSubDomains")
+    );
+    assert_eq!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store"),
+        "the API answer is still uncacheable on that axis too",
+    );
 }
 
 #[tokio::test]
@@ -89,6 +214,232 @@ async fn mutation_without_csrf_header_is_forbidden() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+}
+
+/// A `POST /api/customers` that already carries the CSRF header and the session
+/// cookie, so only the cross-site half of the guard varies: it is addressed by
+/// an optional `Host` header, sent from an optional browser `Origin`, and
+/// optionally carries an `X-Forwarded-Host` a proxy may have set. `None` means
+/// that header is absent from the request.
+async fn mutation_from(
+    client: &Client,
+    uri: &str,
+    host: Option<&str>,
+    origin: Option<&str>,
+    forwarded: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header(header::COOKIE, &client.cookie)
+        .header("x-csrf-protection", "1")
+        .header("content-type", "application/json");
+    for (name, value) in [
+        ("host", host),
+        ("origin", origin),
+        ("x-forwarded-host", forwarded),
+    ] {
+        if let Some(value) = value {
+            builder = builder.header(name, value);
+        }
+    }
+    let res = client
+        .router
+        .clone()
+        .oneshot(
+            builder
+                .body(Body::from(
+                    json!({"name":"X","currency":"EUR","default_rate_minor":1}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn a_same_origin_mutation_passes_the_csrf_guard() {
+    let (client, _d) = app().await;
+    // A browser on the host the request is addressed by may mutate, and the
+    // host comparison is case-insensitive.
+    let (status, _) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("tatu.test:8080"),
+        Some("http://tatu.test:8080"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "same host and port: the mutation goes through"
+    );
+    let (status, _) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("Tatu.Test:8080"),
+        Some("http://tatu.test:8080"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "host names are case-insensitive"
+    );
+}
+
+#[tokio::test]
+async fn a_cross_site_mutation_is_forbidden() {
+    let (client, _d) = app().await;
+    let (status, body) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("tatu.test:8080"),
+        Some("http://evil.test"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Same error code and shape as the missing-header refusal, so the spec
+    // needs no new entry for this check.
+    assert_eq!(body["error"]["code"], "csrf");
+    assert_eq!(body["error"]["message"], "cross-site request");
+    // Refusal without persistence: the customers collection stays empty.
+    let (listed, list) = json_req(&client, "GET", "/api/customers", None).await;
+    assert_eq!(listed, StatusCode::OK);
+    assert!(list["customers"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_mutation_without_an_origin_is_left_to_the_header_check() {
+    let (client, _d) = app().await;
+    // `curl`, scripts and the in-process tests send no `Origin`; they have no
+    // ambient session cookie to abuse, and the header check still covers them.
+    let (status, _) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("tatu.test:8080"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn a_null_origin_is_a_cross_site_request() {
+    let (client, _d) = app().await;
+    // A sandboxed frame or a `data:` context sends `Origin: null`; there is no
+    // host behind it to trust, so the mutation is refused.
+    let (status, _) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("tatu.test:8080"),
+        Some("null"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_forwarded_host_header_never_satisfies_the_check() {
+    let (client, _d) = app().await;
+    // `X-Forwarded-Host` is deliberately untrusted: a cross-origin caller can
+    // set it, so it cannot be the host the comparison runs against — not even
+    // when it agrees with a hostile `Origin`.
+    let (status, _) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("tatu.test:8080"),
+        Some("http://evil.test"),
+        Some("evil.test"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_request_authority_answers_when_no_host_header_arrives() {
+    let (client, _d) = app().await;
+    // HTTP/2 carries the authority in the request target instead of a `Host`
+    // header, so the fallback has to work in both directions.
+    let (status, _) = mutation_from(
+        &client,
+        "http://tatu.test:8080/api/customers",
+        None,
+        Some("http://tatu.test:8080"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the authority names the addressed host"
+    );
+    let (status, _) = mutation_from(
+        &client,
+        "http://tatu.test:8080/api/customers",
+        None,
+        Some("http://evil.test"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a mismatch on that path is refused too"
+    );
+}
+
+#[tokio::test]
+async fn the_schemes_default_port_is_implicit_on_both_sides() {
+    let (client, _d) = app().await;
+    // `https://tatu.test` means port 443, so a `Host` that spells the default
+    // out still matches, and an omitted port on either side matches the other.
+    for host in ["tatu.test", "tatu.test:80"] {
+        let (status, _) = mutation_from(
+            &client,
+            "/api/customers",
+            Some(host),
+            Some("http://tatu.test"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "{host} is what `http://tatu.test` addresses"
+        );
+    }
+    let (status, _) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("tatu.test:443"),
+        Some("https://tatu.test"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "443 is the default for https");
+    // A *different* port on the same host is a mismatch: a session cookie is
+    // scoped by host alone, so another service on that host could ride it.
+    let (status, _) = mutation_from(
+        &client,
+        "/api/customers",
+        Some("tatu.test:9000"),
+        Some("http://tatu.test"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

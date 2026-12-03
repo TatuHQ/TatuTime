@@ -2,12 +2,16 @@
   "openapi": "3.1.0",
   "info": {
     "title": "TatuTime API",
-    "version": "0.1.0",
+    "version": "0.2.28",
     "license": {
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"
     },
-    "description": "Timesheet system: daily/weekly time entries, customers and project codes with per-entity currencies and hourly rates. File-backed (no database); the API is the only writer below TATU_DATA_DIR. Access is private-per-user: a member sees and edits only their own entries/expenses/submissions; an administrator sees all data and owns invoicing, approvals and user management (the /api/users and /api/invoices routes return 403 for members). Mutating endpoints may return 503 (Retry-After) under write contention. Mutating requests (POST/PUT/DELETE) must also carry the X-CSRF-Protection: 1 header; without it the request is rejected 403 with code csrf. Exempt: POST /api/auth/login, /api/auth/bootstrap, /api/auth/sso/assertion."
+    "description": "Timesheet system: daily/weekly time entries, customers and project codes with per-entity currencies and hourly rates. File-backed (no database); the API is the only writer below TATU_DATA_DIR. Access is private-per-user: a member sees and edits only their own entries/expenses/submissions; an administrator sees all data and owns invoicing, approvals and user management (the /api/users and /api/invoices routes return 403 for members). Mutating endpoints may return 503 (Retry-After) under write contention. Mutating requests (POST/PUT/DELETE) must also carry the X-CSRF-Protection: 1 header; without it the request is rejected 403 with code csrf. Exempt: POST /api/auth/login, /api/auth/bootstrap, /api/auth/sso/assertion.",
+    "externalDocs": {
+      "description": "Operator documentation (setup, configuration, security, invoicing, testing).",
+      "url": "https://forge.ciurleo.com/tatuhq/TatuTime/src/branch/main/docs"
+    }
   },
   "servers": [
     {
@@ -21,52 +25,68 @@
   ],
   "tags": [
     {
-      "name": "customers"
+      "name": "customers",
+      "description": "Customer documents: identity, currency, rate defaults, payment details and invoice wording. Org-wide reference data every authenticated user may read (#51)."
     },
     {
-      "name": "projects"
+      "name": "projects",
+      "description": "Project codes under a customer, plus the optional task tier (#38). A project always carries its own currency and hourly rate (#11)."
     },
     {
-      "name": "entries"
+      "name": "entries",
+      "description": "Time entries and the surfaces that feed or review them: the running timer, the notification inbox and the calendar feed behind the day and week views."
     },
     {
-      "name": "reports"
+      "name": "reports",
+      "description": "Read-only rollups of billable work - summary, monthly, unbilled, budgets, profitability - plus the per-entry CSV export."
     },
     {
-      "name": "auth"
+      "name": "auth",
+      "description": "Sessions and identity: local login, first-run bootstrap, status probing and SSO assertions (#19, #32, #260)."
     },
     {
-      "name": "users"
+      "name": "users",
+      "description": "User records and the administrator surfaces that sit beside them: the security audit log (#52) and the encrypted secret vault (#77)."
     },
     {
-      "name": "invoices"
+      "name": "invoices",
+      "description": "The invoice lifecycle: draft generation, issue, revision, settle and write-off, PDF and email rendering, the payment ledger and accounting sync."
     },
     {
-      "name": "expenses"
+      "name": "expenses",
+      "description": "Expense records and their categories, plus reimbursement claims with their submit and decision flow (#24)."
     },
     {
-      "name": "submissions"
+      "name": "submissions",
+      "description": "Weekly timesheet submission and approval (#16): submitting freezes the week's entries, an administrator approves or rejects."
     },
     {
-      "name": "meta"
+      "name": "meta",
+      "description": "Unauthenticated infrastructure endpoints: liveness with build identity, the machine-readable contract, and the docs UI."
     },
     {
-      "name": "calendar"
+      "name": "calendar",
+      "description": "Google/Microsoft calendar OAuth consent flow. Exchanged tokens are stored in the vault and are never echoed back."
     },
     {
-      "name": "admin"
+      "name": "admin",
+      "description": "Administrator-only company configuration: `config.json`, SMTP settings, the secret-vault lifecycle and in-app backups."
     },
     {
-      "name": "retainers"
+      "name": "retainers",
+      "description": "Standing account balances (#144): credit and draw against a retainer, with the running balance and its ledger."
     },
     {
-      "name": "schedules"
+      "name": "schedules",
+      "description": "Recurring invoice schedules (#61): cadence, mode (time or retainer) and the pause/resume switch that keeps the billing cursor."
     },
     {
-      "name": "reference"
+      "name": "reference",
+      "description": "Reference tables outside the customer tree - the fx exchange-rate table."
     },
     {
-      "name": "imports"
+      "name": "imports",
+      "description": "Admin-only import harvest (#401): staged files, review edits, row preview and the commit that writes time, expenses and invoices under a write-ahead journal."
     }
   ],
   "components": {
@@ -266,7 +286,7 @@
         "type": "number",
         "minimum": 0.01,
         "maximum": 24,
-        "description": "Hours as a decimal with at most two fractional digits (0.01\u201324.00). Stored as integer hundredths.",
+        "description": "Hours as a decimal with at most two fractional digits (0.01–24.00). Stored as integer hundredths.",
         "examples": [
           7.5
         ]
@@ -372,7 +392,7 @@
             "description": "Default discount, same encoding."
           },
           "payment_details": {
-            "description": "Company payment details configured for this customer \u2014 the \"Get paid\" answer: rendered in the GUI panel, mailed as \"How to pay\", printed on documents. Absent when unset; settlement stays manual.",
+            "description": "Company payment details configured for this customer — the \"Get paid\" answer: rendered in the GUI panel, mailed as \"How to pay\", printed on documents. Absent when unset; settlement stays manual.",
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PaymentDetails"
@@ -404,7 +424,7 @@
               "null"
             ],
             "maxLength": 64,
-            "description": "Optional invoice prefix: 1\u201320 ASCII letters/digits/internal hyphens after trimming spaces, removing trailing hyphens and uppercasing. Must begin with a letter/digit. Control characters and INV are rejected. Empty string clears the prefix; omission/null preserves it on PUT and uses default INV numbering on POST. Custom prefixes use PREFIX-001."
+            "description": "Optional invoice prefix: 1–20 ASCII letters/digits/internal hyphens after trimming spaces, removing trailing hyphens and uppercasing. Must begin with a letter/digit. Control characters and INV are rejected. Empty string clears the prefix; omission/null preserves it on PUT and uses default INV numbering on POST. Custom prefixes use PREFIX-001."
           },
           "name": {
             "type": "string",
@@ -479,7 +499,7 @@
             "description": "Default discount, same encoding."
           },
           "payment_details": {
-            "description": "Company payment details configured for this customer \u2014 the \"Get paid\" answer: rendered in the GUI panel, mailed as \"How to pay\", printed on documents. Absent when unset; settlement stays manual.",
+            "description": "Company payment details configured for this customer — the \"Get paid\" answer: rendered in the GUI panel, mailed as \"How to pay\", printed on documents. Absent when unset; settlement stays manual.",
             "oneOf": [
               {
                 "$ref": "#/components/schemas/PaymentDetails"
@@ -2534,7 +2554,7 @@
       },
       "PaymentDetails": {
         "type": "object",
-        "description": "The company's payment details as configured for one customer (Get-paid panel, invoice emails, %payment_details%). Every part is optional free text; an all-blank block never persists. No provider integration exists by design \u2014 the client pays in on these details and settlement is recorded manually.",
+        "description": "The company's payment details as configured for one customer (Get-paid panel, invoice emails, %payment_details%). Every part is optional free text; an all-blank block never persists. No provider integration exists by design — the client pays in on these details and settlement is recorded manually.",
         "properties": {
           "bank_name": {
             "type": "string",
@@ -2589,7 +2609,7 @@
             "items": {
               "$ref": "#/components/schemas/PaymentRail"
             },
-            "description": "Structured currency-specific rails for multi-currency billing. The flat fields above stay authoritative for the single-rail case; nothing is migrated. Display data only \u2014 no payment provider is involved."
+            "description": "Structured currency-specific rails for multi-currency billing. The flat fields above stay authoritative for the single-rail case; nothing is migrated. Display data only — no payment provider is involved."
           }
         },
         "additionalProperties": false
@@ -2773,7 +2793,7 @@
           "quantity_hundredths",
           "unit_price_minor"
         ],
-        "description": "A manual Product/Service line as submitted. Quantities are INTEGER hundredths (150 = 1.50) \u2014 the API never sees floats.",
+        "description": "A manual Product/Service line as submitted. Quantities are INTEGER hundredths (150 = 1.50) — the API never sees floats.",
         "properties": {
           "description": {
             "type": "string",
@@ -3067,7 +3087,7 @@
           "payment_heading": {
             "type": "string",
             "maxLength": 40,
-            "description": "Heading of the generated payment block (default `Payment details`). Renames the block; it does not add free text \u2014 use the template `notes` field for that."
+            "description": "Heading of the generated payment block (default `Payment details`). Renames the block; it does not add free text — use the template `notes` field for that."
           },
           "item_type": {
             "type": "string",
@@ -4132,7 +4152,7 @@
           "maximum": 1000,
           "default": 200
         },
-        "description": "Page size. Between 1 and 1000; anything else \u2014 including a larger value \u2014 is refused with 422 naming `limit`, never clamped, so a truncated page can never be mistaken for the whole set. The default is 200."
+        "description": "Page size. Between 1 and 1000; anything else — including a larger value — is refused with 422 naming `limit`, never clamped, so a truncated page can never be mistaken for the whole set. The default is 200."
       },
       "CursorParam": {
         "name": "cursor",
@@ -4141,7 +4161,7 @@
         "schema": {
           "type": "string"
         },
-        "description": "Opaque keyset cursor. Send back the previous page's `next_cursor` verbatim to continue the walk; never parse or construct one \u2014 its contents are an implementation detail. A value this service did not issue is refused with 422 naming `cursor`, never treated as a fresh first page."
+        "description": "Opaque keyset cursor. Send back the previous page's `next_cursor` verbatim to continue the walk; never parse or construct one — its contents are an implementation detail. A value this service did not issue is refused with 422 naming `cursor`, never treated as a fresh first page."
       }
     }
   },
@@ -4153,6 +4173,7 @@
           "auth"
         ],
         "summary": "Configured SSO identity providers, advertised pre-session",
+        "description": "Public: which SSO providers are configured (drives the login screen).",
         "security": [],
         "responses": {
           "200": {
@@ -4187,6 +4208,7 @@
           "auth"
         ],
         "summary": "Assertion consumer: verifies the provider signature, JIT-provisions the user with a role and issues a session cookie alongside local login",
+        "description": "SSO assertion consumer (#32). Verifies the provider signature, maps groups to the #19 roles, and just-in-time provisions the user, then issues the same session cookie as local login. Local login keeps working alongside.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4256,6 +4278,7 @@
           "auth"
         ],
         "summary": "Whether an administrator exists yet (drives first-run setup)",
+        "description": "Public: whether an administrator exists yet (drives first-run setup UI).",
         "security": [],
         "responses": {
           "200": {
@@ -4288,6 +4311,7 @@
           "auth"
         ],
         "summary": "Create the first administrator (only while no users exist)",
+        "description": "Create the first administrator. Open only while no users exist.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -4335,6 +4359,7 @@
           "auth"
         ],
         "summary": "Authenticate and receive a session cookie",
+        "description": "Authenticates against the stored argon2id hash and, on success, sets the HMAC-signed `tt_session` cookie and returns the user's public record. Unknown email and wrong password answer with the same `401` shape (no user enumeration, #254); repeated failures trip the login limiter's `429`.",
         "security": [],
         "requestBody": {
           "required": true,
@@ -4379,6 +4404,7 @@
           "auth"
         ],
         "summary": "Clear the session cookie",
+        "description": "Records the caller's session id (`jti`) in `revoked.json` so the cookie stops working before it would expire (#45) and clears it. Answers `204` whether or not a session cookie was sent.",
         "security": [],
         "parameters": [
           {
@@ -4402,6 +4428,7 @@
           "auth"
         ],
         "summary": "The current authenticated user",
+        "description": "Returns the caller's own record as the public projection (`password_hash` is never serialised to clients).",
         "responses": {
           "200": {
             "description": "Current user.",
@@ -4427,6 +4454,7 @@
           "users"
         ],
         "summary": "List users (admin only)",
+        "description": "Administrator-only listing of every user record: id, name, email, role, rate defaults and the active flag.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -4465,6 +4493,7 @@
           "users"
         ],
         "summary": "Create a user (admin only)",
+        "description": "Creates a user (administrator only) with a minted id. `409` when another user already has that email.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4535,6 +4564,7 @@
           "users"
         ],
         "summary": "Update a user (admin only)",
+        "description": "Partial update of a user: only the fields present in the body change (name, email, role, active, rate defaults). Refuses to demote or deactivate the caller's own account, and to remove the last active administrator (`409`). A role or active-flag change bumps `session_version`, which stops that user's outstanding sessions.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4588,6 +4618,7 @@
           "users"
         ],
         "summary": "Delete a user (admin only)",
+        "description": "Deletes a user (administrator only). `409` when asked to delete the caller's own account or the last active administrator; `Store::delete_user` is the single \"user still has history\" enforcer, under the write lock.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -4631,6 +4662,7 @@
           "users"
         ],
         "summary": "Change a user's password (admin only)",
+        "description": "Administrator sets another user's password: the new value is argon2id-hashed on the blocking pool (#254), `session_version` is bumped so the target's outstanding sessions stop working, and the change is recorded in the audit log. Answers `204` and never echoes the password.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4678,6 +4710,7 @@
           "meta"
         ],
         "summary": "Liveness",
+        "description": "Liveness probe plus the build identity (`buildinfo`) the GUI footer reads, so a page can never claim a build the server is not running.",
         "security": [],
         "responses": {
           "200": {
@@ -4719,6 +4752,7 @@
           "meta"
         ],
         "summary": "This machine-readable contract",
+        "description": "The checked-in contract this server is built against. `tests/contract/contract_parity.rs` fails the build if it drifts from the router.",
         "security": [],
         "responses": {
           "200": {
@@ -4741,6 +4775,7 @@
           "meta"
         ],
         "summary": "Interactive documentation UI (Swagger), rendered from /openapi.json",
+        "description": "Swagger UI rendered from `/openapi.json`. Every asset it needs is vendored under `web/`, which is what lets the CSP stay strictly `'self'`.",
         "security": [],
         "responses": {
           "200": {
@@ -4763,6 +4798,7 @@
           "customers"
         ],
         "summary": "List customers, sorted by name",
+        "description": "Lists every customer, sorted by name, for any authenticated user: customers are org-wide reference data (#51).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -4797,6 +4833,7 @@
           "customers"
         ],
         "summary": "Create a customer",
+        "description": "Creates a customer with a minted id and returns the stored document. `validate_customer_input` runs before anything is written.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4859,6 +4896,7 @@
           "customers"
         ],
         "summary": "Fetch one customer",
+        "description": "Fetches one customer document by id; `404` when it is not there.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -4884,6 +4922,7 @@
           "customers"
         ],
         "summary": "Full replacement of a customer (id stays fixed)",
+        "description": "Full replacement of a customer document. The id stays fixed to the path id, and the whole body is validated before the atomic tmp+rename write.",
         "requestBody": {
           "required": true,
           "content": {
@@ -4933,6 +4972,7 @@
           "customers"
         ],
         "summary": "Delete a customer (must own no projects or entries)",
+        "description": "Deletes a customer. Refused with `409` while it still owns projects (\"delete them first\") or still has time entries (\"delete or re-point them first\").",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -4975,6 +5015,7 @@
           "projects"
         ],
         "summary": "List a customer's projects, sorted by code",
+        "description": "Lists a customer's projects, sorted by code; `404` when the customer does not exist.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5012,6 +5053,7 @@
           "projects"
         ],
         "summary": "Add a project code to a customer",
+        "description": "Adds a project code to a customer (`201`). `409` when that code already exists on the customer, `404` when the customer does not exist. The new project carries its own currency and hourly rate (#11).",
         "requestBody": {
           "required": true,
           "content": {
@@ -5085,6 +5127,7 @@
           "projects"
         ],
         "summary": "Fetch one project",
+        "description": "Fetches one project document by customer and code.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5110,6 +5153,7 @@
           "projects"
         ],
         "summary": "Full replacement; body code must match the path code",
+        "description": "Full replacement of a project. The path is authoritative: a body `code` that differs from the path answers `422`.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5159,6 +5203,7 @@
           "projects"
         ],
         "summary": "Delete a project (must have no entries)",
+        "description": "Deletes a project. Refused with `409` while it still has tasks or time entries.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -5209,6 +5254,7 @@
           "projects"
         ],
         "summary": "List a project's tasks",
+        "description": "Lists a project's task documents (the optional task tier, #38); `404` when the customer or project is missing.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5246,6 +5292,7 @@
           "projects"
         ],
         "summary": "Add a task to a project",
+        "description": "Adds a task to a project (`201`); `409` when the task code already exists on that project.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5327,6 +5374,7 @@
           "projects"
         ],
         "summary": "Fetch one task",
+        "description": "Fetches one task document.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5352,6 +5400,7 @@
           "projects"
         ],
         "summary": "Full replacement; body code must match the path code",
+        "description": "Full replacement of a task. The path is authoritative: a body `code` that differs from the path answers `422`. Tasks carry no currency or rate overrides.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5401,6 +5450,7 @@
           "projects"
         ],
         "summary": "Delete a task (must have no entries)",
+        "description": "Deletes a task. Refused with `409` while it still has time entries.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -5432,7 +5482,7 @@
           "entries"
         ],
         "summary": "List entries for a day or an inclusive date range",
-        "description": "Exactly one form: ?date=YYYY-MM-DD or ?from=...&to=... (span at most 400 inclusive days). Paged: the rows walk the total order `(date, id)` ascending, a response holds at most `limit` of them, and `next_cursor` is the opaque key of the page that follows \u2014 `null` when the page ended the set. Follow the cursor to see every row exactly once.",
+        "description": "Exactly one form: ?date=YYYY-MM-DD or ?from=...&to=... (span at most 400 inclusive days). Paged: the rows walk the total order `(date, id)` ascending, a response holds at most `limit` of them, and `next_cursor` is the opaque key of the page that follows — `null` when the page ended the set. Follow the cursor to see every row exactly once.",
         "parameters": [
           {
             "$ref": "#/components/parameters/DateParam"
@@ -5562,6 +5612,7 @@
           "entries"
         ],
         "summary": "Fetch one entry",
+        "description": "Entries are addressable by id alone, but stored under their date, so this walks the hot day folders and then the cold ones (#350). NOTE (#190): there is no `MAX_RANGE_DAYS` bound here — the earlier comment claimed one but the body never implemented it. Cost is O(days) directory probes, not O(entries).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5587,6 +5638,7 @@
           "entries"
         ],
         "summary": "Full replacement of an entry (may change its day)",
+        "description": "Full replacement of an entry; the body's date may move the document to another day folder. A member may only touch their own entry (another user's record answers `404`), and the edit lock is checked inside the write transaction, so an entry that becomes invoiced mid-flight is refused with `409` - `503` when the lock state cannot be verified (#185).",
         "requestBody": {
           "required": true,
           "content": {
@@ -5642,6 +5694,7 @@
           "entries"
         ],
         "summary": "Delete an entry",
+        "description": "Deletes an entry after the same in-transaction lock check as an edit: `409` when it is frozen by a non-draft invoice or an approved submission, `503` when the lock state cannot be verified (#185).",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -5862,6 +5915,7 @@
           "reports"
         ],
         "summary": "One CSV row per entry: date, customer, code, hours, currency, hourly_rate, amount, note",
+        "description": "CSV export: one row per entry with the rate and amount that a report shows.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5890,6 +5944,7 @@
           "reports"
         ],
         "summary": "Budget burn vs budget for budgeted projects",
+        "description": "Budget burn vs budget for budgeted projects (#30).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5995,6 +6050,7 @@
           "reports"
         ],
         "summary": "Revenue vs cost (expenses + labour at cost rates) per customer and currency",
+        "description": "Profitability per customer AND currency: revenue (non-draft invoices) vs cost (billable expenses + labour at each person's cost rate) (#29, #186).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6067,6 +6123,7 @@
           "entries"
         ],
         "summary": "Current running timer for the caller (with elapsed), or null",
+        "description": "Current running timer for the caller, with live elapsed, or null.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6109,6 +6166,7 @@
           "entries"
         ],
         "summary": "Start a timer (one active per user)",
+        "description": "Start a timer (one active per user).",
         "requestBody": {
           "required": true,
           "content": {
@@ -6193,6 +6251,7 @@
           "entries"
         ],
         "summary": "Discard the running timer without logging",
+        "description": "Discard the running timer without creating an entry.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -6218,6 +6277,7 @@
           "entries"
         ],
         "summary": "Stop the timer and create a timer-sourced entry for the elapsed time",
+        "description": "Stop the timer: create a `timer`-sourced entry for the elapsed time.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -6254,6 +6314,7 @@
           "calendar"
         ],
         "summary": "Begin the Google/Microsoft calendar consent flow; returns the provider authorize URL",
+        "description": "Starts the OAuth consent flow for a calendar provider (#36, admin). Returns the provider's authorize URL; the browser is redirected there.",
         "parameters": [
           {
             "name": "provider",
@@ -6312,6 +6373,7 @@
           "calendar"
         ],
         "summary": "OAuth callback: validates state, exchanges the code, stores tokens in the vault; tokens are never echoed",
+        "description": "OAuth callback for the calendar consent flow (#36). Validates the CSRF state, exchanges the code, and stores tokens in the vault — they are never echoed back or logged.",
         "parameters": [
           {
             "name": "code",
@@ -6385,6 +6447,7 @@
           "entries"
         ],
         "summary": "Calendar events overlapping the range, from the configured ICS feed",
+        "description": "List calendar events overlapping the range, from the configured ICS feed (vault key `calendar.ics_url` or `TATU_CALENDAR_ICS`). #15.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6457,6 +6520,7 @@
           "entries"
         ],
         "summary": "The caller's notifications, newest first, with unread count",
+        "description": "The caller's notifications, newest first (#22).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6528,6 +6592,7 @@
           "entries"
         ],
         "summary": "Mark the caller's notifications read",
+        "description": "Mark the caller's notifications read.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -6551,9 +6616,10 @@
         "operationId": "listSchedules",
         "x-admin-only": true,
         "tags": [
-          "invoices"
+          "schedules"
         ],
         "summary": "List recurring invoice schedules (admin)",
+        "description": "Administrator-only listing of the recurring invoice schedules.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6589,9 +6655,10 @@
         "operationId": "createSchedule",
         "x-admin-only": true,
         "tags": [
-          "invoices"
+          "schedules"
         ],
         "summary": "Create a recurring schedule (time or retainer)",
+        "description": "Creates a recurring schedule (time-based or retainer) for an existing customer. `retainer_amount_minor` must be positive for a retainer schedule; `last_period_end` starts empty so the first run bills the current period.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6655,9 +6722,10 @@
         "operationId": "deleteSchedule",
         "x-admin-only": true,
         "tags": [
-          "invoices"
+          "schedules"
         ],
         "summary": "Delete a schedule (admin)",
+        "description": "Deletes a recurring schedule; `404` when it is not there.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -6825,6 +6893,7 @@
           "invoices"
         ],
         "summary": "List invoices",
+        "description": "Administrator-only listing of the invoice register.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6863,6 +6932,7 @@
           "invoices"
         ],
         "summary": "Generate a draft invoice from billable, not-yet-invoiced work in a period",
+        "description": "Atomically assign the next invoice number and persist under one writer lock, so two processes never mint the same number (#62) and a deleted invoice never frees its number for reuse (review B3): the sequence is kept in `invoices/.seq.json`, never derived from the current count.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6939,6 +7009,7 @@
           "invoices"
         ],
         "summary": "Fetch one invoice",
+        "description": "Fetches one invoice document: status, number, line items with the rate resolved at generation time, and the payment ledger.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7130,6 +7201,7 @@
           "invoices"
         ],
         "summary": "Issue a draft invoice (locks entries; archives the PDF)",
+        "description": "Issue an invoice atomically: refuse unless the stored invoice is a draft, then persist the transition and the archived PDF in one transaction (#113) — no issue-vs-pay race window, and the document is on file exactly when the invoice is. The PDF is written only if absent (the archive is never overwritten for an issued invoice); the invoice JSON is the record of authority, so the write fails as a whole if the archive cannot be persisted (no partial persistence).\n\nQA-02: a draft that no longer describes the current timesheet is refused with [`StoreError::DraftOutOfDate`] inside this transaction — an entry edit cannot slip between the check and the persist, and the refusal writes nothing (no status change, no PDF, no lock).",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -7582,7 +7654,7 @@
             "$ref": "#/components/responses/PayloadTooLarge"
           }
         },
-        "description": "amount_minor absent = the full remaining balance (legacy behaviour). 0 is a 422, over-balance a 409 \u2014 both without persistence. Settling the last cent flips to paid; anything less parks at partly_paid with a ledger entry."
+        "description": "amount_minor absent = the full remaining balance (legacy behaviour). 0 is a 422, over-balance a 409 — both without persistence. Settling the last cent flips to paid; anything less parks at partly_paid with a ledger entry."
       }
     },
     "/api/invoices/{id}/sync": {
@@ -7604,6 +7676,7 @@
           "invoices"
         ],
         "summary": "Copy an issued invoice (and later its payment) to an accounting provider. Idempotent; failures are recorded, not fatal.",
+        "description": "Copies an issued invoice to the accounting provider (#33). Idempotent: an already-synced invoice is a no-op, and failures are recorded rather than thrown (sync never blocks the invoice flow).",
         "requestBody": {
           "required": true,
           "content": {
@@ -7675,6 +7748,7 @@
           "invoices"
         ],
         "summary": "Visible accounting sync status: provider records + enabled providers",
+        "description": "Visible sync status for the dashboard (#33): every provider record.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7770,6 +7844,7 @@
           "invoices"
         ],
         "summary": "Invoice status counts and outstanding totals for the dashboard",
+        "description": "Dashboard aggregates - invoice status counts and outstanding totals - without paging the whole register.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7806,6 +7881,7 @@
           "invoices"
         ],
         "summary": "Revenue by customer and currency + status counts",
+        "description": "Revenue by customer and currency plus status counts over the requested date range.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7913,6 +7989,7 @@
           "invoices"
         ],
         "summary": "CSV export of all invoices",
+        "description": "The whole invoice register as `text/csv`.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7940,6 +8017,7 @@
           "expenses"
         ],
         "summary": "List expense categories",
+        "description": "Lists expense categories, readable by any authenticated user.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -7974,6 +8052,7 @@
           "expenses"
         ],
         "summary": "Create a category",
+        "description": "Creates an expense category; `409` when a category with the same normalised name already exists.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8036,6 +8115,7 @@
           "expenses"
         ],
         "summary": "Update a category",
+        "description": "Full replacement of a category's name and billable/active flags. The duplicate-name check excludes the category being edited, and answers the updated record.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8088,6 +8168,7 @@
           "expenses"
         ],
         "summary": "Delete a category (must be unused)",
+        "description": "Deletes a category. Refused with `409` while any expense still references it.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -8119,7 +8200,7 @@
           "expenses"
         ],
         "summary": "List expenses (optional customer_id / from / to filters)",
-        "description": "Paged: the rows walk the total order `(date, id)` descending \u2014 newest first, the order the register displays \u2014 a response holds at most `limit` of them, and `next_cursor` is the opaque key of the page that follows, `null` when the page ended the set. Follow the cursor to see every row exactly once.",
+        "description": "Paged: the rows walk the total order `(date, id)` descending — newest first, the order the register displays — a response holds at most `limit` of them, and `next_cursor` is the opaque key of the page that follows, `null` when the page ended the set. Follow the cursor to see every row exactly once.",
         "parameters": [
           {
             "name": "customer_id",
@@ -8195,6 +8276,7 @@
           "expenses"
         ],
         "summary": "Record an expense",
+        "description": "Records an expense and stamps the acting user as its author (`user_id`, #51); `201` with the stored record.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8257,6 +8339,7 @@
           "expenses"
         ],
         "summary": "Fetch one expense",
+        "description": "Fetches one expense. A member sees only their own, so another user's record answers `404` rather than leaking that it exists.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -8282,7 +8365,7 @@
           "expenses"
         ],
         "summary": "Full replacement of an expense",
-        "description": "An edit replaces the record the way the entries PUT does: a field the payload omits is cleared. The record keeps its id, its author and its creation time, and `updated_at` moves. An expense frozen by an issued invoice (any non-draft status \u2014 invoiced records are permanent) or by a submitted/approved claim is refused with 409, and an unverifiable lock state with 503.",
+        "description": "An edit replaces the record the way the entries PUT does: a field the payload omits is cleared. The record keeps its id, its author and its creation time, and `updated_at` moves. An expense frozen by an issued invoice (any non-draft status — invoiced records are permanent) or by a submitted/approved claim is refused with 409, and an unverifiable lock state with 503.",
         "requestBody": {
           "required": true,
           "content": {
@@ -8338,6 +8421,7 @@
           "expenses"
         ],
         "summary": "Delete an expense",
+        "description": "Deletes an expense after the ownership check (`404` for someone else's record) and the lock check inside the delete: `409` when it sits on a non-draft invoice or a submitted/approved claim, `503` when the lock state cannot be verified (#185).",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -8373,6 +8457,7 @@
           "users"
         ],
         "summary": "Recent security audit events (admin only)",
+        "description": "Recent security audit events (admin only, #52).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -8555,6 +8640,7 @@
           "admin"
         ],
         "summary": "Effective SMTP delivery settings; the password is never returned, only has_password",
+        "description": "The effective SMTP settings, never the password.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -8751,6 +8837,7 @@
           "admin"
         ],
         "summary": "Send one short test message through the currently resolved transport",
+        "description": "Send one short message through the transport that is live *now*. `422 email_not_configured` when no host resolves, `502 email_failed` when the relay refuses.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -8944,7 +9031,7 @@
           "admin"
         ],
         "summary": "Disable the credential vault and delete the generated key (admin only)",
-        "description": "Requires `{ \"confirm\": true }`. Refused with vault_in_use while any secret is stored, and with vault_managed_externally when the lifecycle is operator-managed (`TATU_VAULT_ENABLED` or an env key/env key file). On success `vault_enabled=false` is persisted first, the disabled state is installed, and the managed vault.key is then deleted best-effort \u2014 a persistence failure returns 500 and leaves both the slot and the key untouched.",
+        "description": "Requires `{ \"confirm\": true }`. Refused with vault_in_use while any secret is stored, and with vault_managed_externally when the lifecycle is operator-managed (`TATU_VAULT_ENABLED` or an env key/env key file). On success `vault_enabled=false` is persisted first, the disabled state is installed, and the managed vault.key is then deleted best-effort — a persistence failure returns 500 and leaves both the slot and the key untouched.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -9103,6 +9190,7 @@
           "users"
         ],
         "summary": "List configured integration secrets with masked hints (admin only)",
+        "description": "List configured secret keys with masked hints — never the values (#77).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -9169,6 +9257,7 @@
           "users"
         ],
         "summary": "Store/overwrite a secret (encrypted at rest; never echoed back)",
+        "description": "Store/overwrite a secret (admin only). The value is never echoed back.",
         "requestBody": {
           "required": true,
           "content": {
@@ -9221,6 +9310,7 @@
           "users"
         ],
         "summary": "Delete a secret",
+        "description": "Delete a secret (admin only).",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -9252,6 +9342,7 @@
           "submissions"
         ],
         "summary": "List timesheet submissions",
+        "description": "Lists timesheet submissions: a member sees their own weeks, an administrator sees all.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -9286,6 +9377,7 @@
           "submissions"
         ],
         "summary": "Submit the current user's timesheet for a week (locks its entries)",
+        "description": "Submit the acting user's timesheet for a week; locks its entries.",
         "requestBody": {
           "required": true,
           "content": {
@@ -9361,6 +9453,7 @@
           "submissions"
         ],
         "summary": "Approve or reject a submitted timesheet (rejecting releases its locks)",
+        "description": "Approve or reject a submitted timesheet (admin only, #51). Rejecting releases its locks.",
         "requestBody": {
           "required": true,
           "content": {
@@ -9415,6 +9508,7 @@
           "expenses"
         ],
         "summary": "List reimbursement claims (own, or all for admin)",
+        "description": "Lists reimbursement claims: a member sees their own, an administrator sees all (#24).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -9449,6 +9543,7 @@
           "expenses"
         ],
         "summary": "Create a draft claim over a set of the caller's expenses",
+        "description": "Create a draft reimbursement claim over a set of the caller's expenses.",
         "requestBody": {
           "required": true,
           "content": {
@@ -9511,6 +9606,7 @@
           "expenses"
         ],
         "summary": "Submit a draft claim (locks its expenses)",
+        "description": "Moves a draft claim to `submitted`, which freezes its listed expenses through `ClaimLock`. `409` for a claim that is not a draft; `200` because this is a transition on an existing record (C8).",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -9561,6 +9657,7 @@
           "expenses"
         ],
         "summary": "Approve or reject a submitted claim (admin only)",
+        "description": "Approve or reject a submitted claim (admin only, #24).",
         "requestBody": {
           "required": true,
           "content": {
@@ -9616,6 +9713,7 @@
           "invoices"
         ],
         "summary": "Read the org invoice template plus the %variable% cheatsheet",
+        "description": "The stored template plus the variable cheatsheet, so the GUI renders the same table the validator enforces.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -10108,6 +10206,7 @@
           "invoices"
         ],
         "summary": "Company identity",
+        "description": "Company identity (#138): the resolved `Org` the invoice and PDF layers render, built from the stored profile with `org_name` falling back to configuration when the profile name is empty.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -10359,6 +10458,7 @@
           "invoices"
         ],
         "summary": "Product/Service catalog incl. archived",
+        "description": "The item-type catalog, archived entries included (#147).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -10397,6 +10497,7 @@
           "invoices"
         ],
         "summary": "Add a catalog item type",
+        "description": "Adds a catalog item type (`201`) with the currency, rounding and rate defaults from the body.",
         "requestBody": {
           "required": true,
           "content": {
@@ -10457,6 +10558,7 @@
           "invoices"
         ],
         "summary": "Edit or archive/restore a catalog item type",
+        "description": "Edits a catalog item type, including archiving and restoring it; answers the updated record.",
         "requestBody": {
           "required": true,
           "content": {
@@ -10507,6 +10609,7 @@
           "invoices"
         ],
         "summary": "Delete a catalog item type",
+        "description": "Delete a catalog item; invoice lines keep their snapshots (#147).",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -10536,6 +10639,7 @@
           "retainers"
         ],
         "summary": "Retainer list with balances",
+        "description": "Administrator-only retainer list with each balance and status (#144).",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -10610,6 +10714,7 @@
           "retainers"
         ],
         "summary": "Create a retainer",
+        "description": "Creates a retainer against an existing customer and project. `409` for a duplicate, an overdraw or a closed retainer.",
         "requestBody": {
           "required": true,
           "content": {
@@ -10689,6 +10794,7 @@
           "retainers"
         ],
         "summary": "Retainer detail + full ledger",
+        "description": "Retainer detail: current balance, status and the full ledger of credits and draws.",
         "responses": {
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -10731,6 +10837,7 @@
           "retainers"
         ],
         "summary": "Close a retainer (final)",
+        "description": "Close a retainer: final — history readable, mutations 409 (#144).",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -10943,6 +11050,7 @@
           "imports"
         ],
         "summary": "Paginated Harvest import history, newest first",
+        "description": "Import batches newest first, offset/limit paged inside a `total`/`offset`/`limit`/`items` envelope.",
         "parameters": [
           {
             "name": "offset",
@@ -11018,6 +11126,7 @@
           "imports"
         ],
         "summary": "Create a draft Harvest import batch",
+        "description": "Creates an empty draft batch; sources are staged file-by-file afterwards, before any preview or commit.",
         "requestBody": {
           "required": true,
           "content": {
@@ -11070,6 +11179,7 @@
           "imports"
         ],
         "summary": "One import batch, mapping and outcome",
+        "description": "One batch document: its state, staged sources, reviewed mappings and - once committed - the stored outcome.",
         "parameters": [
           {
             "name": "id",
@@ -11110,6 +11220,7 @@
           "imports"
         ],
         "summary": "Discard a batch that never committed",
+        "description": "Discard a batch that never committed: its staged sources, its document and any journal. A committed batch is financial history and refuses; delete completed imports only through the ordinary invoice/entry/expense lifecycle, never through the import workspace.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -11151,6 +11262,7 @@
           "imports"
         ],
         "summary": "Stage or replace exactly one validated source",
+        "description": "Stage/replace one source. The structural parser runs before the old file is replaced.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -11246,6 +11358,7 @@
           "imports"
         ],
         "summary": "Download the staged source for review",
+        "description": "Admin-only source download for review. Only allowlisted kinds are addressable.",
         "parameters": [
           {
             "name": "id",
@@ -11302,6 +11415,7 @@
           "imports"
         ],
         "summary": "Replace reviewed mappings, corrections and exclusions",
+        "description": "Replaces the batch's reviewed mappings, the operator's corrections to what the parser guessed.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -11366,6 +11480,7 @@
           "imports"
         ],
         "summary": "Recompute the validated preview and its revision",
+        "description": "Recomputes the import plan from the staged sources plus the reviewed mappings, and records the revision the commit must name.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -11420,6 +11535,7 @@
           "imports"
         ],
         "summary": "Paginated preview rows and issues",
+        "description": "Pages the current preview's rows (optionally filtered by source) so a reviewer can inspect a large batch without loading it whole.",
         "parameters": [
           {
             "name": "id",
@@ -11550,6 +11666,7 @@
           "imports"
         ],
         "summary": "Commit an exact ready preview",
+        "description": "Commits the batch under the write lock, writing time, expenses and invoices through the write-ahead journal (#401). The body names the revision the preview was computed for: re-sending it replays the stored outcome, a stale revision conflicts, as does a batch with no staged sources.",
         "parameters": [
           {
             "$ref": "#/components/parameters/CsrfProtection"
@@ -11614,6 +11731,7 @@
           "imports"
         ],
         "summary": "Original archived invoice PDF from the staged ZIP",
+        "description": "The original archived member, never a regenerated document.",
         "parameters": [
           {
             "name": "id",
