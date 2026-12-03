@@ -48,10 +48,12 @@ every change lands in front of live data and live users.
   container's hardening, the commit body states that assumption so the reviewer
   can confirm it against the real host.
 - **A human reviews and merges.** An agent opens the pull request, posts its
-  findings as review comments, and stops. It does not merge, does not hand-close
-  issues, does not touch Settings → Branches, and never force-pushes or rewrites
-  a branch whose commit SHAs are already quoted in posted comments — merge `main`
-  into the branch instead.
+  findings as review comments, and stops. It does not merge, does not close an
+  issue before its fix has landed, does not touch Settings → Branches, and never
+  force-pushes or rewrites a branch whose commit SHAs are already quoted in
+  posted comments — merge `main` into the branch instead. After the merge, an
+  issue the keywords missed is closed with a comment recording the verdict and
+  the commit that answers it.
 - **Verify before pushing, not after.** The gates listed under Commands must be
   green locally before a branch is pushed; the workflows are push-only, so a
   red run costs the reviewer a queue's wait on a self-hosted runner.
@@ -69,11 +71,13 @@ throughout. That divergence is deliberate and repository-specific — `AgentRule
 is auto-synced from TatuAgentRules and must not be edited here, so reconciling
 the upstream wording is an upstream change, not a local one.
 
-Forgejo only auto-closes the issues a pull request names when the keyword
-precedes **each** number — `Closes #505, #506` closes #505 alone, which is what
-happened to #517. Repeat the keyword per issue (`Closes #505` and `Closes #506`
-on separate lines), and check the issue list after the merge: closing an issue
-explicitly is fine when the keywords missed it.
+Forgejo only auto-closes an issue when the keyword precedes **each** number —
+`Closes #505, #506` closes #505 alone, which is what happened to #517. Repeat
+the keyword per issue (`Closes #505` and `Closes #506` on separate lines), and
+write it as ordinary text: a keyword inside a code fence or a backtick span is
+not parsed, so the pull request merges as if it had named nothing (#530). Then
+check the issue list after the merge: closing an issue explicitly is fine when
+the keywords missed it.
 
 Pull requests open from
 [`.forgejo/PULL_REQUEST_TEMPLATE.md`](.forgejo/PULL_REQUEST_TEMPLATE.md), which carries

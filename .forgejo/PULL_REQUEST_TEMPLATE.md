@@ -11,11 +11,12 @@ the precedent it follows. Name the issues, e.g. (#505). Replace this. -->
 
 Forgejo only auto-closes an issue when the keyword precedes **each** number —
 `Closes #505, #506` closes #505 alone. Repeat the keyword, one line per issue
-(#517). Delete the lines this PR does not need.
+(#517). Write each line as ordinary text: a keyword inside a code fence or a
+backtick span is never parsed, so the pull request merges having named nothing
+and the issue stays open (#530). Delete the placeholder line below if this PR
+closes no issue.
 
-```
 Closes #NNN
-```
 
 ## Verification
 
