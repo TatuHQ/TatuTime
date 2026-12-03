@@ -66,3 +66,53 @@ jobs:
             echo "policy satisfied: renovate.json present and a workflow scans with trivy"
           fi
           exit "$fail"
+
+      # (#518) Forgejo cannot be asked what branch protection requires, so
+      # `.forgejo/required-checks.txt` states it and this step keeps the two
+      # sides honest: PR #517 sat with every check green and every merge refused
+      # because protection still required the `(pull_request)` contexts that
+      # #505 removed, and a renamed job would do the same silently.
+      - name: Required status-check contract
+        run: |
+          set -eu
+          contract=.forgejo/required-checks.txt
+
+          # `<workflow name> / <job name> (push)` is how a push run reports its
+          # context, which is the spelling the protection UI stores.
+          derived="$(mktemp)"
+          for f in .forgejo/workflows/*.yml; do
+            awk '
+              /^name:[[:space:]]/ && wf == "" {
+                wf = $0; sub(/^name:[[:space:]]*/, "", wf); gsub(/[[:space:]]+$/, "", wf)
+              }
+              /^jobs:/ { jobs = 1; next }
+              jobs && /^  [A-Za-z0-9_.-]+:[[:space:]]*$/ {
+                job = $0; sub(/^  /, "", job); sub(/:.*/, "", job)
+                print wf " / " job " (push)"
+              }
+              jobs && /^[^[:space:]]/ { jobs = 0 }
+            ' "$f" >> "$derived"
+          done
+
+          fail=0
+          while IFS= read -r context; do
+            case "$context" in ''|'#'*) continue ;; esac
+            if ! grep -Fxq "$context" "$derived"; then
+              echo "::error file=$contract::required context '$context' has no workflow job behind it - update this file and Settings > Branches > main, or restore the job"
+              fail=1
+            fi
+          done < "$contract"
+          rm -f "$derived"
+
+          # (#505) A `pull_request` trigger runs the PR's own tree on the
+          # Docker-socket runner, and the job's in-file guard is part of that
+          # tree, so the PR decides whether the guard exists.
+          if sed 's/#.*//' .forgejo/workflows/*.yml | grep -Eq '^[[:space:]]*pull_request:'; then
+            echo "::error file=.forgejo/workflows/::a workflow triggers on pull_request - the PR would run its own tree on the self-hosted runner (#505)"
+            fail=1
+          fi
+
+          if [ "$fail" -eq 0 ]; then
+            echo "status-check contract satisfied: every required (push) context has a job behind it, and no workflow runs on pull_request"
+          fi
+          exit "$fail"

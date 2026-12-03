@@ -39,6 +39,22 @@ throughout. That divergence is deliberate and repository-specific — `AgentRule
 is auto-synced from TatuAgentRules and must not be edited here, so reconciling
 the upstream wording is an upstream change, not a local one.
 
+Forgejo only auto-closes the issues a pull request names when the keyword
+precedes **each** number — `Closes #505, #506` closes #505 alone, which is what
+happened to #517. Repeat the keyword per issue (`Closes #505` and `Closes #506`
+on separate lines), and check the issue list after the merge: closing an issue
+explicitly is fine when the keywords missed it.
+
+### CI and the merge gate
+
+The workflows are **push-only** (#505), and branch protection on `main` requires
+the `(push)` contexts; a `(pull_request)` context can never be satisfied. Forgejo
+cannot be asked whether protection and CI still agree, so the list is pinned in
+[`.forgejo/required-checks.txt`](.forgejo/required-checks.txt) and the `policy`
+job diffs it against the workflow definitions (#518). Rename a job or a workflow
+and you must update that file **and** Settings → Branches → `main`; see
+[`docs/testing.md`](docs/testing.md#the-merge-gate).
+
 ### Releases
 
 The crate version in [`Cargo.toml`](Cargo.toml) **is** the release version: a

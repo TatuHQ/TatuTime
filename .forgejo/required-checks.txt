@@ -1,0 +1,22 @@
+# Contexts that branch protection on `main` requires before a pull request can
+# merge, one per line, in the `<workflow name> / <job name> (push)` form a push
+# run reports. The workflows are push-only on purpose (#505), so these are the
+# `(push)` names: a `(pull_request)` context can never appear.
+#
+# Forgejo can report branch protection (`GET /branches/{branch}` carries
+# `status_check_contexts`) but 17.0.2 has no endpoint that writes it, so this
+# file is the repository's copy of that setting and the only thing CI can diff.
+# The
+# `policy` job fails when a line here has no workflow job behind it — a renamed
+# job, a renamed workflow, a deleted job — and when any workflow regains a
+# `pull_request` trigger (#518).
+#
+# Editing this file is not enough. The same list has to be set in
+# Settings → Branches → main → Require status checks, or a merge stays blocked
+# with "Not all required status checks successful" while every check is green.
+Policy / policy (push)
+CI / test (push)
+CI / deps (push)
+CI / gui-test (push)
+CI / secrets (push)
+CI / image (push)
