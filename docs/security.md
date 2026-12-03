@@ -23,9 +23,45 @@ names and precedence are in [Configuration](configuration.md).
   container upgrades.
 - Logging out records the token id in `<data>/revoked.json`; the file is checked
   on every request. Password, role and active-state changes increment the user's
-  session version, which invalidates sessions issued before the change.
+  session version, which invalidates sessions issued before the change. That
+  makes logout immediate at a cost: every authenticated request reads the
+  blocklist. Removal and demotion need no such read — they ride the session
+  version — so the blocklist exists only for the case the version cannot see,
+  a token that was signed out while its user stays untouched.
 - The token is never stored server-side. A member who is deactivated or has
   their password changed is signed out on the next request.
+
+## Cross-site request protection
+
+The session cookie is `SameSite=Lax`, so a cross-site top-level navigation
+can carry it. Every mutating request (`POST`, `PUT`, `DELETE`) except the
+three that run before a session exists — `/api/auth/login`,
+`/api/auth/bootstrap`, `/api/auth/sso/assertion` — must pass two
+independent checks:
+
+- It must carry `X-CSRF-Protection: 1`. A cross-origin page cannot set that
+  header: there is no CORS middleware, so the browser strips a non-simple
+  request header off a cross-origin call before it leaves. A missing header
+  answers `403` with `{"error":{"code":"csrf","message":"missing X-CSRF-Protection header"}}`.
+- When the caller sends an `Origin`, it must name the host the request was
+  addressed by — the `Host` header, or the request target's authority for
+  HTTP/2, where the host travels instead. `Host` is a forbidden header name,
+  so no page script, same-origin or not, can forge it. A mismatch answers
+  `403` with the same code and shape:
+  `{"error":{"code":"csrf","message":"cross-site request"}}`.
+
+A missing `Origin` is allowed on purpose: `curl`, scripts and other
+non-browser clients send none, and they have no ambient cookie to abuse —
+the header check still governs them. `Origin: null`, from a sandboxed frame
+or a `data:` context, is refused because there is no host behind it to trust.
+`X-Forwarded-Host` is deliberately never consulted: unlike `Host`, a
+cross-origin caller can set it, so trusting it would let an attacker name
+whatever host the check needs to see.
+
+The host comparison is case-insensitive and fills in the scheme's default
+port on both sides, so `https://app.example` matches `Host: app.example`; a
+*different* port on the same host is a mismatch, because a cookie is scoped
+by host alone and another service on that host could otherwise ride it.
 
 ## Passwords
 
@@ -33,6 +69,13 @@ Passwords are hashed with Argon2id and are never serialised to clients. Password
 fields are masked and never prefilled. There is no invitation email and no
 automated password-reset delivery: an administrator sets or changes a password
 through **Settings → Users**.
+
+Sign-in answers the same `401` shape for an unknown email, an inactive member
+and a wrong password, but it short-circuits the first two before hashing: Argon2id
+runs only for a known active identity, so response time separates "no such user"
+from "wrong password". Closing that gap means hashing a dummy password for every
+unknown identity, which costs every failed sign-in a full hash for a probe that
+only has to be right about who exists — accepted, not fixed.
 
 ## Roles and private records
 
@@ -127,6 +170,14 @@ prunes elapsed windows and evicts the oldest keys, so a flood of random
 identities cannot exhaust memory. The limiter is per process, not shared across
 replicas, which is appropriate for a single self-hosted server.
 
+The lockout answer carries no `Retry-After`. It is a fixed-window counter that
+does not expose the remaining window, so the server cannot honestly tell a
+client how long to wait, and a guessed value would be wrong for a counter
+another window already reset. The transient lock answers — `write_lock_busy`
+and `lock_unavailable` — do send `Retry-After`, because those know the lock
+they could not take. A client that wants to know when the lock clears has to
+wait out the five-minute window and retry.
+
 ## Record locks and invoice permanence
 
 Reads are never blocked. Only a write to a frozen record is refused, with
@@ -155,10 +206,49 @@ directory forces a single re-scan. If the lock state cannot be verified, the
 write is refused fail-closed with `503 lock_unavailable`; it is never allowed
 because the check was inconclusive.
 
+## Response headers
+
+Every answer the router produces — API, GUI, docs and assets — carries:
+
+- `Content-Security-Policy`, including `object-src 'none'` and an explicit
+  `worker-src 'self'`. The vendored GUI has no `<object>`/`<embed>` surface,
+  and the only worker it runs is pdf.js loaded from this origin, so both
+  clauses tighten the policy without removing a capability the app uses.
+  `frame-src 'self' blob:` stays open for the pdf.js viewer iframe.
+- `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`.
+- `X-Robots-Tag: noindex, nofollow`. The app is meant to be reachable from a
+  LAN, never indexed by a crawler or search engine.
+- `Permissions-Policy: camera=(), microphone=(), geolocation=(),
+  interest-cohort=()`. `web/js/` calls no `navigator.*` API, so nothing the
+  GUI does depends on them. `fullscreen` and the media features stay at their
+  defaults on purpose: they are inherited by the pdf.js viewer iframe, and
+  restricting them would disable a control rather than a capability.
+
+`Cache-Control: no-store` is added only for `/api`, `/docs` and
+`/openapi.json`: the API answers from live file state, so a shared proxy or
+corporate browser cache must never replay a stale register or a stale tier
+answer. The header layer sits *outside* the static-asset fallback, and
+`assets.rs` already answers its own directive (`no-store` for code and markup
+— `text/*` and `application/json`, `index.html` included — and `no-cache` for
+images and fonts), so an unconditional insert would clobber it and turn every
+view into a re-download of the vendor tree.
+
+`Strict-Transport-Security: max-age=63072000; includeSubDomains` is emitted
+only when the session cookie carries the `Secure` flag, i.e. when
+`TATU_SECURE_COOKIES` claims the deployment is HTTPS-fronted. Pinning an
+HSTS entry for a host that declares it serves plain HTTP could break its own
+LAN serving, so the two axes stay one decision. The flag is read once at
+router-build time and handed to the middleware as its state.
+
 ## Transport and deployment
 
 - Put a TLS reverse proxy in front of the GUI when it is reachable beyond a
   trusted network, then leave `TATU_SECURE_COOKIES` at its production default.
+  The proxy must **forward** the client's `Host` rather than rewrite it to the
+  upstream address (nginx `$http_host`, Caddy's default), because the
+  cross-site check above compares the browser's `Origin` against that
+  header; a rewritten `Host` gets every legitimate browser mutation refused.
 - The container is hardened by default: read-only root, `/tmp` tmpfs, all
   capabilities dropped, `no-new-privileges`, non-root uid/gid 10001, and a
   loopback-only published port unless `TATU_HOST_ADDR=0.0.0.0` is set.
@@ -170,4 +260,4 @@ because the check was inconclusive.
 
 ---
 
-Last verified against TatuTime 0.1.41.
+Last verified against TatuTime 0.2.28.

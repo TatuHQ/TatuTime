@@ -152,6 +152,19 @@ The only exemptions are `/api/auth/login`, `/api/auth/bootstrap` and
 `/api/auth/sso/assertion`, which run before a session exists. A missing header
 answers `403` with `{"error":{"code":"csrf","message":"missing X-CSRF-Protection header"}}`.
 
+The header is checked first, then one independent check runs on the same
+request: when the caller sends an `Origin`, it must name the host the request
+was addressed by — the `Host` header, or the request target's authority for
+HTTP/2. A mismatch answers `403` with `{"error":{"code":"csrf","message":"cross-site request"}}`,
+the same code and error shape, so nothing in the error contract changes.
+Consequences for clients: a browser on the deployment's own host is
+unaffected; an omitted `Origin` (`curl`, scripts, other tooling) is left to
+the header check alone; `Origin: null` is refused; the port may be implicit
+on either side, so `http://app.example` matches `Host: app.example:80`
+while `Host: app.example:9000` does not. `X-Forwarded-Host` is never consulted,
+so a proxy must forward the client's `Host` (see
+[Security](security.md#transport-and-deployment)).
+
 ## Status conventions
 
 - **201 Created** when a `POST` mints a new, client-addressable resource:
@@ -274,8 +287,9 @@ exports use the same cap.
 
 ## Content and transport
 
-- JSON request bodies are capped by the transport; an oversized body answers
-  `413 payload_too_large` without echoing the limit.
+- JSON request bodies are capped at **6 MiB**; both a declared `Content-Length`
+  and a chunked body are refused at that size, and the answer is `413
+  payload_too_large` without echoing the limit.
 - `GET /api/reports/export.csv` and `/api/invoices/export.csv` return CSV with
   formula-injection protection.
 - The OpenAPI document is the authority for request and response schemas,
@@ -283,4 +297,4 @@ exports use the same cap.
 
 ---
 
-Last verified against TatuTime 0.1.42.
+Last verified against TatuTime 0.2.28.
