@@ -381,6 +381,19 @@ export function resetEntryForm() {
   clearFormError($('entry-error'));
 }
 
+// #532: opening the dialog for a NEW record used to reset only the selected
+// values, so the project picker kept the options of the previous opening and a
+// project retired in Settings since then stayed pickable. `resetEntryForm`
+// stays the synchronous value reset; this is the open path that also refetches
+// the customer's current projects. Pass a null selected code: a new record has
+// no project to keep selectable (unlike `startEdit`, which passes the edited
+// record's project so a retired one remains pickable).
+export async function openEntryForm() {
+  resetEntryForm();
+  showEntryForm(true);
+  await fillProjectSelect($('entry-project'), $('entry-customer').value, null);
+}
+
 export async function removeEntry(e) {
   const label = `${e.hours}h on ${e.project_code}`;
   if (!(await askConfirm(`Delete this entry (${label})? This cannot be undone.`))) return;
