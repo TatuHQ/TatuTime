@@ -35,6 +35,10 @@ but first priority to design for**.
 - Writes are atomic (temp file + rename) and serialised by a process-local lock
   plus a cross-process file lock (`flock`). Path components are only ever built
   from validated ids/codes, so request input can never traverse the tree.
+- The store is synchronous, and the writer lock can poll for up to 5 s. Async
+  code therefore runs writes and unbounded listings on the blocking pool through
+  `store_blocking`, keeping the async workers free; this is the standard for new
+  and existing features ([store access](../store-access.md)).
 - The GUI never reads storage; it is a pure presentation layer over the API.
 
 ### 2. Money and time are exact integers

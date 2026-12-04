@@ -79,6 +79,10 @@ pub async fn org_put(
     if !errors.is_empty() {
         return Err(ApiError::validation(errors));
     }
-    app.store.write_json_rel("org_profile.json", &profile)?;
+    let profile_for_store = profile.clone();
+    store_blocking("write_json_rel", &app.store, move |s| {
+        s.write_json_rel("org_profile.json", &profile_for_store)
+    })
+    .await?;
     Ok(Json(profile).into_response())
 }

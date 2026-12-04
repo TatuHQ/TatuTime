@@ -37,9 +37,8 @@ pub struct UserPasswordInput {
 }
 
 pub async fn list_users(State(app): State<AppState>) -> ApiResult {
-    let users: Vec<PublicUser> = app
-        .store
-        .list_users()?
+    let users: Vec<PublicUser> = store_blocking("list_users", &app.store, move |s| s.list_users())
+        .await?
         .iter()
         .map(PublicUser::from)
         .collect();
@@ -160,9 +159,8 @@ pub async fn update_user(
     if let Some(rate) = input.cost_rate_minor {
         user.cost_rate_minor = rate;
     }
-    let active_admins = app
-        .store
-        .list_users()?
+    let active_admins = store_blocking("list_users", &app.store, move |s| s.list_users())
+        .await?
         .into_iter()
         .filter(|u| {
             (u.id != id && u.active && u.role == Role::Admin)
@@ -177,7 +175,11 @@ pub async fn update_user(
     if security_changed {
         user.session_version += 1;
     }
-    app.store.put_user_if_unchanged(&user, &expected)?;
+    let user_for_store = user.clone();
+    store_blocking("put_user_if_unchanged", &app.store, move |s| {
+        s.put_user_if_unchanged(&user_for_store, &expected)
+    })
+    .await?;
     app.audit
         .record("user_updated", &user.email, app.clock.now());
     Ok(Json(PublicUser::from(&user)).into_response())
@@ -230,9 +232,8 @@ pub async fn delete_user(
         .get_user(id)?
         .ok_or_else(|| ApiError::not_found("user"))?;
     if target.role == Role::Admin {
-        let active_admins = app
-            .store
-            .list_users()?
+        let active_admins = store_blocking("list_users", &app.store, move |s| s.list_users())
+            .await?
             .into_iter()
             .filter(|u| u.active && u.role == Role::Admin && u.id != id)
             .count();
@@ -246,7 +247,7 @@ pub async fn delete_user(
     // with a near-identical message — it doubled five full-collection reads
     // per delete and could race. `Store::delete_user` is the single enforcer
     // (under the write lock) and its Conflict maps to 409 unchanged.
-    app.store.delete_user(id)?;
+    store_blocking("delete_user", &app.store, move |s| s.delete_user(id)).await?;
     app.audit
         .record("user_deleted", &target.email, app.clock.now());
     Ok(StatusCode::NO_CONTENT.into_response())
@@ -255,7 +256,8 @@ pub async fn delete_user(
 // ------------------------------------------------------------- customers --
 
 pub async fn list_customers(State(app): State<AppState>) -> ApiResult {
-    let customers = app.store.list_customers()?;
+    let customers =
+        store_blocking("list_customers", &app.store, move |s| s.list_customers()).await?;
     Ok(Json(serde_json::json!({ "customers": customers })).into_response())
 }
 
@@ -282,7 +284,11 @@ pub async fn create_customer(
         payment_details: draft.payment_details,
         legal_id: draft.legal_id,
     };
-    app.store.put_customer(&customer)?;
+    let customer_for_store = customer.clone();
+    store_blocking("put_customer", &app.store, move |s| {
+        s.put_customer(&customer_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(&customer)).into_response())
 }
 
@@ -319,12 +325,19 @@ pub async fn update_customer(
         payment_details: draft.payment_details,
         legal_id: draft.legal_id,
     };
-    app.store.put_customer(&updated)?;
+    let updated_for_store = updated.clone();
+    store_blocking("put_customer", &app.store, move |s| {
+        s.put_customer(&updated_for_store)
+    })
+    .await?;
     Ok(Json(&updated).into_response())
 }
 
 pub async fn delete_customer(State(app): State<AppState>, Path(id): Path<Uuid>) -> ApiResult {
-    app.store.delete_customer(id)?;
+    store_blocking("delete_customer", &app.store, move |s| {
+        s.delete_customer(id)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -332,7 +345,8 @@ pub async fn delete_customer(State(app): State<AppState>, Path(id): Path<Uuid>) 
 
 pub async fn list_projects(State(app): State<AppState>, Path(cid): Path<Uuid>) -> ApiResult {
     get_customer(&app.store, cid)?;
-    let projects = app.store.list_projects(cid)?;
+    let projects =
+        store_blocking("list_projects", &app.store, move |s| s.list_projects(cid)).await?;
     Ok(Json(serde_json::json!({ "projects": projects })).into_response())
 }
 
@@ -350,7 +364,11 @@ pub async fn create_project(
         )));
     }
     let project = build_project(cid, &draft);
-    app.store.put_project(&project)?;
+    let project_for_store = project.clone();
+    store_blocking("put_project", &app.store, move |s| {
+        s.put_project(&project_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(&project)).into_response())
 }
 
@@ -396,7 +414,11 @@ pub async fn update_project(
     }
     let draft = validate_project_input(&input).map_err(ApiError::validation)?;
     let project = build_project(cid, &draft);
-    app.store.put_project(&project)?;
+    let project_for_store = project.clone();
+    store_blocking("put_project", &app.store, move |s| {
+        s.put_project(&project_for_store)
+    })
+    .await?;
     Ok(Json(&project).into_response())
 }
 
@@ -405,7 +427,10 @@ pub async fn delete_project(
     Path((cid, code)): Path<(Uuid, ProjectCode)>,
 ) -> ApiResult {
     get_customer(&app.store, cid)?;
-    app.store.delete_project(cid, &code.0)?;
+    store_blocking("delete_project", &app.store, move |s| {
+        s.delete_project(cid, &code.0)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -419,7 +444,10 @@ pub async fn list_tasks(
     if app.store.get_project(cid, &pcode.0)?.is_none() {
         return Err(ApiError::not_found("project"));
     }
-    let tasks = app.store.list_tasks(cid, &pcode.0)?;
+    let tasks = store_blocking("list_tasks", &app.store, move |s| {
+        s.list_tasks(cid, &pcode.0)
+    })
+    .await?;
     Ok(Json(serde_json::json!({ "tasks": tasks })).into_response())
 }
 
@@ -440,7 +468,8 @@ pub async fn create_task(
         )));
     }
     let task = build_task(cid, &pcode, &draft);
-    app.store.put_task(&task)?;
+    let task_for_store = task.clone();
+    store_blocking("put_task", &app.store, move |s| s.put_task(&task_for_store)).await?;
     Ok((StatusCode::CREATED, Json(&task)).into_response())
 }
 
@@ -483,7 +512,8 @@ pub async fn update_task(
     }
     let draft = validate_task_input(&input).map_err(ApiError::validation)?;
     let task = build_task(cid, &pcode, &draft);
-    app.store.put_task(&task)?;
+    let task_for_store = task.clone();
+    store_blocking("put_task", &app.store, move |s| s.put_task(&task_for_store)).await?;
     Ok(Json(&task).into_response())
 }
 
@@ -492,6 +522,9 @@ pub async fn delete_task(
     Path((cid, pcode, code)): Path<(Uuid, ProjectCode, ProjectCode)>,
 ) -> ApiResult {
     get_customer(&app.store, cid)?;
-    app.store.delete_task(cid, &pcode.0, &code.0)?;
+    store_blocking("delete_task", &app.store, move |s| {
+        s.delete_task(cid, &pcode.0, &code.0)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

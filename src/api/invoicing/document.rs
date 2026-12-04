@@ -2,7 +2,7 @@ use super::{get_invoice_or_404, org_for};
 use crate::api::*;
 use crate::domain::InvoiceWatermarkStage;
 
-fn original_imported_pdf(
+async fn original_imported_pdf(
     app: &AppState,
     invoice: &crate::domain::Invoice,
 ) -> Result<Vec<u8>, ApiError> {
@@ -11,10 +11,12 @@ fn original_imported_pdf(
         .imported
         .as_ref()
         .ok_or_else(|| ApiError::internal("import metadata missing".into()))?;
-    let bytes = app
-        .store
-        .invoice_pdf_bytes(invoice.id)?
-        .ok_or_else(|| ApiError::internal("original imported invoice PDF is unavailable".into()))?;
+    let invoice_id = invoice.id;
+    let bytes = store_blocking("invoice_pdf_bytes", &app.store, move |s| {
+        s.invoice_pdf_bytes(invoice_id)
+    })
+    .await?
+    .ok_or_else(|| ApiError::internal("original imported invoice PDF is unavailable".into()))?;
     if crate::hex_lower(&Sha256::digest(&bytes)) != imported.pdf_sha256 {
         return Err(ApiError::internal(
             "original imported invoice PDF failed integrity verification".into(),
@@ -23,12 +25,12 @@ fn original_imported_pdf(
     Ok(bytes)
 }
 
-fn original_pdf_response(
+async fn original_pdf_response(
     app: &AppState,
     invoice: &crate::domain::Invoice,
     inline: bool,
 ) -> ApiResult {
-    let bytes = original_imported_pdf(app, invoice)?;
+    let bytes = original_imported_pdf(app, invoice).await?;
     let filename = crate::domain::safe_filename(&invoice.number);
     let disposition = if inline { "inline" } else { "attachment" };
     Ok((
@@ -59,14 +61,18 @@ fn original_pdf_response(
 pub async fn invoice_pdf(State(app): State<AppState>, Path(id): Path<Uuid>) -> ApiResult {
     let invoice = get_invoice_or_404(&app, id)?;
     if invoice.imported.is_some() {
-        return original_pdf_response(&app, &invoice, false);
+        return original_pdf_response(&app, &invoice, false).await;
     }
     if invoice.status == crate::domain::InvoiceStatus::Draft {
         return Err(ApiError::conflict(
             "issue the invoice before downloading its PDF",
         ));
     }
-    let (bytes, filename) = match app.store.invoice_pdf_bytes(id)? {
+    let (bytes, filename) = match store_blocking("invoice_pdf_bytes", &app.store, move |s| {
+        s.invoice_pdf_bytes(id)
+    })
+    .await?
+    {
         Some(b) => (
             b,
             format!("{}.pdf", crate::domain::safe_filename(&invoice.number)),
@@ -75,7 +81,12 @@ pub async fn invoice_pdf(State(app): State<AppState>, Path(id): Path<Uuid>) -> A
             let b = render_pdf_now(&app, &invoice)?;
             // Persist the archive + hint; a failure here is a plain 500 and
             // costs nothing (the invoice JSON remains the record of truth).
-            let attached = app.store.attach_invoice_pdf(id, &b, app.clock.now())?;
+            let b_for_store = b.clone();
+            let now = app.clock.now();
+            let attached = store_blocking("attach_invoice_pdf", &app.store, move |s| {
+                s.attach_invoice_pdf(id, &b_for_store, now)
+            })
+            .await?;
             let name = attached.pdf.map(|h| h.filename).unwrap_or_else(|| {
                 format!("{}.pdf", crate::domain::safe_filename(&invoice.number))
             });
@@ -117,7 +128,7 @@ pub async fn invoice_pdf(State(app): State<AppState>, Path(id): Path<Uuid>) -> A
 pub async fn invoice_pdf_preview(State(app): State<AppState>, Path(id): Path<Uuid>) -> ApiResult {
     let invoice = get_invoice_or_404(&app, id)?;
     if invoice.imported.is_some() {
-        return original_pdf_response(&app, &invoice, true);
+        return original_pdf_response(&app, &invoice, true).await;
     }
     let events = store_blocking("invoice timeline read", &app.store, move |s| {
         Ok(s.invoice_timeline(id))
@@ -149,17 +160,22 @@ pub async fn invoice_pdf_preview(State(app): State<AppState>, Path(id): Path<Uui
 /// Resolve the invoice PDF for delivery: the archived bytes when present,
 /// otherwise rendered on demand from the snapshot-locked invoice and archived
 /// (#113: "fall back to rendering it on demand if the archive is missing").
-pub(crate) fn invoice_pdf_for_delivery(
+pub(crate) async fn invoice_pdf_for_delivery(
     app: &AppState,
     invoice: &Invoice,
 ) -> Result<(String, Vec<u8>), ApiError> {
     if invoice.imported.is_some() {
         return Ok((
             format!("{}.pdf", crate::domain::safe_filename(&invoice.number)),
-            original_imported_pdf(app, invoice)?,
+            original_imported_pdf(app, invoice).await?,
         ));
     }
-    if let Some(bytes) = app.store.invoice_pdf_bytes(invoice.id)? {
+    let invoice_id = invoice.id;
+    if let Some(bytes) = store_blocking("invoice_pdf_bytes", &app.store, move |s| {
+        s.invoice_pdf_bytes(invoice_id)
+    })
+    .await?
+    {
         let name = invoice
             .pdf
             .as_ref()
@@ -170,9 +186,13 @@ pub(crate) fn invoice_pdf_for_delivery(
         return Ok((name, delivery));
     }
     let bytes = render_pdf_now(app, invoice)?;
-    let attached = app
-        .store
-        .attach_invoice_pdf(invoice.id, &bytes, app.clock.now())?;
+    let bytes_for_store = bytes.clone();
+    let invoice_id = invoice.id;
+    let now = app.clock.now();
+    let attached = store_blocking("attach_invoice_pdf", &app.store, move |s| {
+        s.attach_invoice_pdf(invoice_id, &bytes_for_store, now)
+    })
+    .await?;
     let name = attached
         .pdf
         .map(|h| h.filename)
@@ -348,8 +368,11 @@ pub async fn invoice_template_put(
     if !errors.is_empty() {
         return Err(ApiError::validation(errors));
     }
-    app.store
-        .write_json_rel("invoice_template.json", &template)?;
+    let template_for_store = template.clone();
+    store_blocking("write_json_rel", &app.store, move |s| {
+        s.write_json_rel("invoice_template.json", &template_for_store)
+    })
+    .await?;
     Ok(Json(template).into_response())
 }
 

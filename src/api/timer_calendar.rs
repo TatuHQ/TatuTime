@@ -68,7 +68,11 @@ pub async fn start_timer(
     // not the guard — `put_timer_if_none` re-checks existence and writes under
     // one writer lock, so a parallel start that raced past the pre-check loses
     // with 409 instead of being handed a `started_at` that never stuck.
-    app.store.put_timer_if_none(&timer)?;
+    let timer_for_store = timer.clone();
+    store_blocking("put_timer_if_none", &app.store, move |s| {
+        s.put_timer_if_none(&timer_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(timer)).into_response())
 }
 
@@ -99,18 +103,26 @@ pub async fn stop_timer(State(app): State<AppState>, actor: AuthUser) -> ApiResu
     // #214: if a concurrent stop claimed the timer between our unlocked read
     // and this transaction, finish_timer refuses — report the same honest 404
     // as the pre-read above, never a phantom double-logged entry.
-    app.store
-        .finish_timer(timer.user_id, &entry)
-        .map_err(|e| match e {
-            crate::store::StoreError::NotFound => ApiError::not_found("timer"),
-            other => other.into(),
-        })?;
+    let store = app.store.clone();
+    let entry_for_store = entry.clone();
+    blocking("finish_timer", move || {
+        store
+            .finish_timer(timer.user_id, &entry_for_store)
+            .map_err(|e| match e {
+                crate::store::StoreError::NotFound => ApiError::not_found("timer"),
+                other => other.into(),
+            })
+    })
+    .await?;
     Ok(Json(&entry).into_response())
 }
 
 /// Discard the running timer without creating an entry.
 pub async fn discard_timer(State(app): State<AppState>, actor: AuthUser) -> ApiResult {
-    app.store.delete_timer(actor.0.id)?;
+    store_blocking("delete_timer", &app.store, move |s| {
+        s.delete_timer(actor.0.id)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -304,7 +316,10 @@ fn provider_env(provider: &str, suffix: &str) -> String {
 
 /// The caller's notifications, newest first (#22).
 pub async fn list_notifications(State(app): State<AppState>, actor: AuthUser) -> ApiResult {
-    let mut list = app.store.list_notifications(actor.0.id)?;
+    let mut list = store_blocking("list_notifications", &app.store, move |s| {
+        s.list_notifications(actor.0.id)
+    })
+    .await?;
     if list
         .iter()
         .any(|notification| notification.kind == "no_time_today")
@@ -314,11 +329,12 @@ pub async fn list_notifications(State(app): State<AppState>, actor: AuthUser) ->
             .now()
             .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .date();
-        let has_time_today = app
-            .store
-            .list_range(today, today)?
-            .iter()
-            .any(|entry| entry.user_id == Some(actor.0.id));
+        let has_time_today = store_blocking("list_range", &app.store, move |s| {
+            s.list_range(today, today)
+        })
+        .await?
+        .iter()
+        .any(|entry| entry.user_id == Some(actor.0.id));
         list.retain(|notification| {
             notification.kind != "no_time_today"
                 || (notification
@@ -343,7 +359,10 @@ pub async fn list_notifications(State(app): State<AppState>, actor: AuthUser) ->
 
 /// Mark the caller's notifications read.
 pub async fn mark_notifications_read(State(app): State<AppState>, actor: AuthUser) -> ApiResult {
-    app.store.mark_notifications_read(actor.0.id)?;
+    store_blocking("mark_notifications_read", &app.store, move |s| {
+        s.mark_notifications_read(actor.0.id)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -363,7 +382,8 @@ pub struct ScheduleInput {
 }
 
 pub async fn list_schedules(State(app): State<AppState>) -> ApiResult {
-    let schedules = app.store.list_schedules()?;
+    let schedules =
+        store_blocking("list_schedules", &app.store, move |s| s.list_schedules()).await?;
     Ok(Json(serde_json::json!({ "schedules": schedules })).into_response())
 }
 
@@ -389,7 +409,11 @@ pub async fn create_schedule(
         last_period_end: None,
         created_at: app.clock.now(),
     };
-    app.store.put_schedule(&schedule)?;
+    let schedule_for_store = schedule.clone();
+    store_blocking("put_schedule", &app.store, move |s| {
+        s.put_schedule(&schedule_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(schedule)).into_response())
 }
 
@@ -415,7 +439,11 @@ pub async fn update_schedule(
         active: patch.active,
         ..schedule
     };
-    app.store.put_schedule(&updated)?;
+    let updated_for_store = updated.clone();
+    store_blocking("put_schedule", &app.store, move |s| {
+        s.put_schedule(&updated_for_store)
+    })
+    .await?;
     app.audit.record(
         if patch.active {
             "schedule_resumed"
@@ -429,6 +457,9 @@ pub async fn update_schedule(
 }
 
 pub async fn delete_schedule(State(app): State<AppState>, Path(id): Path<Uuid>) -> ApiResult {
-    app.store.delete_schedule(id)?;
+    store_blocking("delete_schedule", &app.store, move |s| {
+        s.delete_schedule(id)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }

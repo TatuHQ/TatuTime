@@ -200,7 +200,11 @@ pub async fn create_entry(
         created_at: now,
         updated_at: now,
     };
-    app.store.put_entry(&entry)?;
+    let entry_for_store = entry.clone();
+    store_blocking("put_entry", &app.store, move |s| {
+        s.put_entry(&entry_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(&entry)).into_response())
 }
 
@@ -258,10 +262,14 @@ pub async fn update_entry(
     // half-applying it would double-count the entry in every report. #218: the
     // lock check runs INSIDE that transaction, so an issue_invoice landing
     // between check and save cannot let the edit through.
-    app.store
-        .save_entry_guarded(Some(existing.date), &updated, || {
+    let store = app.store.clone();
+    let updated_for_store = updated.clone();
+    blocking("save_entry_guarded", move || {
+        store.save_entry_guarded(Some(existing.date), &updated_for_store, || {
             ensure_unlocked(&app, id, "edit")
-        })?;
+        })
+    })
+    .await?;
     Ok(Json(&updated).into_response())
 }
 
@@ -276,8 +284,11 @@ pub async fn delete_entry(
         .filter(|e| visible_to(&actor.0, e.user_id))
         .ok_or_else(|| ApiError::not_found("entry"))?;
     // #218: verified inside the delete transaction (see update_entry).
-    app.store
-        .delete_entry_guarded(&entry, || ensure_unlocked(&app, id, "delete"))?;
+    let store = app.store.clone();
+    blocking("delete_entry_guarded", move || {
+        store.delete_entry_guarded(&entry, || ensure_unlocked(&app, id, "delete"))
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

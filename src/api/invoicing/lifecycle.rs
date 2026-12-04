@@ -27,7 +27,8 @@ pub async fn preview_invoice(
         input.include_expenses,
         &input.project_codes,
         input.line_grouping,
-    )?;
+    )
+    .await?;
     Ok(Json(draft).into_response())
 }
 
@@ -53,7 +54,8 @@ pub async fn preview_invoice_pdf(
         input.include_expenses,
         &input.project_codes,
         input.line_grouping,
-    )?;
+    )
+    .await?;
     let bytes = super::render_pdf_now(&app, &draft)?;
     Ok((
         StatusCode::OK,
@@ -97,8 +99,12 @@ pub async fn create_invoice(
         input.include_expenses,
         &input.project_codes,
         input.line_grouping,
-    )?;
-    let invoice = app.store.create_invoice(draft)?;
+    )
+    .await?;
+    let invoice = store_blocking("create_invoice", &app.store, move |s| {
+        s.create_invoice(draft)
+    })
+    .await?;
     record_timeline(
         &app,
         invoice.id,
@@ -283,9 +289,10 @@ pub async fn issue_invoice(
     crate::template::apply_doc_content(&mut doc, &content);
     doc.watermark = None;
     let pdf = crate::pdf::render_invoice_pdf(&doc);
-    let issued = app
-        .store
-        .issue_invoice(id, now, due, subject, terms, &pdf)?;
+    let issued = store_blocking("issue_invoice", &app.store, move |s| {
+        s.issue_invoice(id, now, due, subject, terms, &pdf)
+    })
+    .await?;
     record_timeline(
         &app,
         issued.id,
@@ -336,18 +343,23 @@ pub async fn pay_invoice(
             "must be greater than zero",
         )]));
     }
-    let invoice = match app.store.record_payment(
-        id,
-        input.amount_minor,
-        input.reference,
-        "manual".into(),
-        app.clock.now(),
-    ) {
+    let now = app.clock.now();
+    let invoice = match store_blocking("record_payment", &app.store, move |s| {
+        s.record_payment(
+            id,
+            input.amount_minor,
+            input.reference,
+            "manual".into(),
+            now,
+        )
+    })
+    .await
+    {
         Ok(inv) => inv,
         // #220: the old 'payment of ' string-prefix arm was dead weight —
         // From<StoreError> already maps every Conflict to 409 with the same
         // (message-safe) body. Match on structure, not prose.
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(e),
     };
     let paid = invoice
         .payments
@@ -408,9 +420,11 @@ pub async fn write_off_invoice(
             "reason too long (max 500 characters)",
         )]));
     }
-    let invoice = app
-        .store
-        .write_off_invoice(id, input.reason, app.clock.now())?;
+    let now = app.clock.now();
+    let invoice = store_blocking("write_off_invoice", &app.store, move |s| {
+        s.write_off_invoice(id, input.reason, now)
+    })
+    .await?;
     app.audit.record(
         "invoice_write_off",
         &format!("{}:{}", id, actor.0.id),
@@ -441,7 +455,7 @@ pub async fn write_off_invoice(
 }
 
 pub async fn invoice_summary(State(app): State<AppState>) -> ApiResult {
-    let invoices = app.store.list_invoices()?;
+    let invoices = store_blocking("list_invoices", &app.store, move |s| s.list_invoices()).await?;
     let summary = crate::domain::summarise_invoices(&invoices, app.clock.today());
     Ok(Json(summary).into_response())
 }
@@ -451,15 +465,17 @@ pub async fn invoice_report_handler(
     Query(q): Query<RangeQuery>,
 ) -> ApiResult {
     let (from, to) = q.dates()?;
-    let invoices = app.store.list_invoices()?;
-    let customers = app.store.list_customers()?;
+    let invoices = store_blocking("list_invoices", &app.store, move |s| s.list_invoices()).await?;
+    let customers =
+        store_blocking("list_customers", &app.store, move |s| s.list_customers()).await?;
     let report = report::invoice_report(&invoices, &customers, from, to);
     Ok(Json(report).into_response())
 }
 
 pub async fn invoice_export_csv(State(app): State<AppState>) -> ApiResult {
-    let invoices = app.store.list_invoices()?;
-    let customers = app.store.list_customers()?;
+    let invoices = store_blocking("list_invoices", &app.store, move |s| s.list_invoices()).await?;
+    let customers =
+        store_blocking("list_customers", &app.store, move |s| s.list_customers()).await?;
     let csv = report::invoice_csv(&invoices, &customers);
     Ok((
         [(axum::http::header::CONTENT_TYPE, "text/csv; charset=utf-8")],
@@ -475,7 +491,7 @@ pub async fn invoice_export_csv(State(app): State<AppState>) -> ApiResult {
 /// which is why the GUI confirms first.
 pub async fn delete_invoice(State(app): State<AppState>, Path(id): Path<Uuid>) -> ApiResult {
     let invoice = get_invoice_or_404(&app, id)?;
-    app.store.delete_invoice(id)?;
+    store_blocking("delete_invoice", &app.store, move |s| s.delete_invoice(id)).await?;
     // #52: the invoice document, its PDF and its payments are gone, so the log
     // line is the only remaining record that the number was ever billed.
     record_audit(&app, "invoice_deleted", &invoice.number).await;

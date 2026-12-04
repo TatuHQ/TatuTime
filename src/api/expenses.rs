@@ -6,8 +6,12 @@ use super::*;
 use crate::domain::ExpenseDraft;
 
 pub async fn list_categories(State(app): State<AppState>) -> ApiResult {
-    app.store.ensure_default_categories()?;
-    let categories = app.store.list_categories()?;
+    store_blocking("ensure_default_categories", &app.store, move |s| {
+        s.ensure_default_categories()
+    })
+    .await?;
+    let categories =
+        store_blocking("list_categories", &app.store, move |s| s.list_categories()).await?;
     Ok(Json(serde_json::json!({ "categories": categories })).into_response())
 }
 
@@ -20,17 +24,17 @@ fn category_name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
-fn duplicate_category_name(
+async fn duplicate_category_name(
     app: &AppState,
     name: &str,
     exclude: Option<Uuid>,
 ) -> Result<(), ApiError> {
     let key = category_name_key(name);
-    let Some(existing) = app
-        .store
-        .list_categories()?
-        .into_iter()
-        .find(|c| Some(c.id) != exclude && category_name_key(&c.name) == key)
+    let Some(existing) =
+        store_blocking("list_categories", &app.store, move |s| s.list_categories())
+            .await?
+            .into_iter()
+            .find(|c| Some(c.id) != exclude && category_name_key(&c.name) == key)
     else {
         return Ok(());
     };
@@ -45,14 +49,18 @@ pub async fn create_category(
     ValidJson(input): ValidJson<CategoryInput>,
 ) -> ApiResult {
     let draft = validate_category_input(&input).map_err(ApiError::validation)?;
-    duplicate_category_name(&app, &draft.name, None)?;
+    duplicate_category_name(&app, &draft.name, None).await?;
     let category = Category {
         id: Uuid::new_v4(),
         name: draft.name,
         default_billable: draft.default_billable,
         active: draft.active,
     };
-    app.store.put_category(&category)?;
+    let category_for_store = category.clone();
+    store_blocking("put_category", &app.store, move |s| {
+        s.put_category(&category_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(category)).into_response())
 }
 
@@ -66,16 +74,23 @@ pub async fn update_category(
         .store
         .get_category(id)?
         .ok_or_else(|| ApiError::not_found("category"))?;
-    duplicate_category_name(&app, &draft.name, Some(id))?;
+    duplicate_category_name(&app, &draft.name, Some(id)).await?;
     category.name = draft.name;
     category.default_billable = draft.default_billable;
     category.active = draft.active;
-    app.store.update_category(&category)?;
+    let category_for_store = category.clone();
+    store_blocking("update_category", &app.store, move |s| {
+        s.update_category(&category_for_store)
+    })
+    .await?;
     Ok(Json(category).into_response())
 }
 
 pub async fn delete_category(State(app): State<AppState>, Path(id): Path<Uuid>) -> ApiResult {
-    app.store.delete_category(id)?;
+    store_blocking("delete_category", &app.store, move |s| {
+        s.delete_category(id)
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -221,7 +236,11 @@ pub async fn create_expense(
     let now = app.clock.now();
     let mut expense = expense_from_draft(None, draft, Uuid::new_v4(), now);
     expense.user_id = Some(actor.0.id); // the author is the acting user (#51)
-    app.store.put_expense(&expense)?;
+    let expense_for_store = expense.clone();
+    store_blocking("put_expense", &app.store, move |s| {
+        s.put_expense(&expense_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(expense)).into_response())
 }
 
@@ -246,18 +265,20 @@ pub async fn update_expense(
     if !errors.is_empty() {
         return Err(ApiError::validation(errors));
     }
-    let verify = || -> Result<(), ApiError> {
-        match app.locks.expense_lock(id) {
+    let updated = expense_from_draft(Some(&existing), draft, existing.id, app.clock.now());
+    let store = app.store.clone();
+    let updated_for_store = updated.clone();
+    blocking("update_expense_guarded", move || {
+        store.update_expense_guarded(&updated_for_store, || match app.locks.expense_lock(id) {
             Ok(Some(reason)) => Err(ApiError::conflict(reason.message())),
             Ok(None) => Ok(()),
             Err(e) => {
                 tracing::warn!(error = ?e.0, expense = %id, "lock state unavailable; refusing expense update");
                 Err(ApiError::lock_unavailable())
             }
-        }
-    };
-    let updated = expense_from_draft(Some(&existing), draft, existing.id, app.clock.now());
-    app.store.update_expense_guarded(&updated, verify)?;
+        })
+    })
+    .await?;
     Ok(Json(updated).into_response())
 }
 
@@ -294,17 +315,18 @@ pub async fn delete_expense(
     // and a submitted/approved claim freeze the expense with the same 409, and
     // an unverifiable lock state is refused fail-closed with 503 (#185),
     // never allowed because the check was inconclusive.
-    let verify = || -> Result<(), ApiError> {
-        match app.locks.expense_lock(id) {
+    let store = app.store.clone();
+    blocking("delete_expense_guarded", move || {
+        store.delete_expense_guarded(id, || match app.locks.expense_lock(id) {
             Ok(Some(reason)) => Err(ApiError::conflict(reason.message())),
             Ok(None) => Ok(()),
             Err(e) => {
                 tracing::warn!(error = ?e.0, expense = %id, "lock state unavailable; refusing expense delete");
                 Err(ApiError::lock_unavailable())
             }
-        }
-    };
-    app.store.delete_expense_guarded(id, verify)?;
+        })
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -325,12 +347,13 @@ pub struct DecisionInput {
 }
 
 pub async fn list_submissions(State(app): State<AppState>, actor: AuthUser) -> ApiResult {
-    let submissions: Vec<Submission> = app
-        .store
-        .list_submissions()?
-        .into_iter()
-        .filter(|s| visible_to(&actor.0, Some(s.user_id)))
-        .collect();
+    let submissions: Vec<Submission> = store_blocking("list_submissions", &app.store, move |s| {
+        s.list_submissions()
+    })
+    .await?
+    .into_iter()
+    .filter(|s| visible_to(&actor.0, Some(s.user_id)))
+    .collect();
     Ok(Json(serde_json::json!({ "submissions": submissions })).into_response())
 }
 
@@ -344,7 +367,10 @@ pub async fn create_submission(
     let week_end = week_start
         .checked_add_days(6)
         .ok_or_else(|| ApiError::bad_request("invalid week"))?;
-    let all = app.store.list_range(week_start, week_end)?;
+    let all = store_blocking("list_range", &app.store, move |s| {
+        s.list_range(week_start, week_end)
+    })
+    .await?;
     // #218: one bulk answer instead of a full invoice+submission re-scan per
     // entry (the per-entry entry_lock calls made a week submit O(entries x
     // documents)); #398: the import provider reads the week's own records, so
@@ -377,7 +403,11 @@ pub async fn create_submission(
         submitted_at: Some(now),
         decided_at: None,
     };
-    app.store.put_submission(&submission)?;
+    let submission_for_store = submission.clone();
+    store_blocking("put_submission", &app.store, move |s| {
+        s.put_submission(&submission_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(submission)).into_response())
 }
 
@@ -412,7 +442,11 @@ pub async fn decide_submission(
     };
     submission.comment = input.comment;
     submission.decided_at = Some(app.clock.now());
-    app.store.put_submission(&submission)?;
+    let submission_for_store = submission.clone();
+    store_blocking("put_submission", &app.store, move |s| {
+        s.put_submission(&submission_for_store)
+    })
+    .await?;
     Ok(Json(submission).into_response())
 }
 
@@ -427,12 +461,12 @@ pub struct ClaimDecisionInput {
 }
 
 pub async fn list_claims(State(app): State<AppState>, actor: AuthUser) -> ApiResult {
-    let claims: Vec<ExpenseClaim> = app
-        .store
-        .list_claims()?
-        .into_iter()
-        .filter(|c| visible_to(&actor.0, Some(c.user_id)))
-        .collect();
+    let claims: Vec<ExpenseClaim> =
+        store_blocking("list_claims", &app.store, move |s| s.list_claims())
+            .await?
+            .into_iter()
+            .filter(|c| visible_to(&actor.0, Some(c.user_id)))
+            .collect();
     Ok(Json(serde_json::json!({ "claims": claims })).into_response())
 }
 
@@ -517,7 +551,11 @@ pub async fn create_claim(
         submitted_at: None,
         decided_at: None,
     };
-    app.store.put_claim(&claim)?;
+    let claim_for_store = claim.clone();
+    store_blocking("put_claim", &app.store, move |s| {
+        s.put_claim(&claim_for_store)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(claim)).into_response())
 }
 
@@ -536,7 +574,11 @@ pub async fn submit_claim(
     }
     claim.state = ClaimState::Submitted;
     claim.submitted_at = Some(app.clock.now());
-    app.store.put_claim(&claim)?;
+    let claim_for_store = claim.clone();
+    store_blocking("put_claim", &app.store, move |s| {
+        s.put_claim(&claim_for_store)
+    })
+    .await?;
     Ok(Json(claim).into_response())
 }
 
@@ -569,6 +611,10 @@ pub async fn decide_claim(
     };
     claim.comment = input.comment;
     claim.decided_at = Some(app.clock.now());
-    app.store.put_claim(&claim)?;
+    let claim_for_store = claim.clone();
+    store_blocking("put_claim", &app.store, move |s| {
+        s.put_claim(&claim_for_store)
+    })
+    .await?;
     Ok(Json(claim).into_response())
 }

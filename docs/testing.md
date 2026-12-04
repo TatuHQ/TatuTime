@@ -23,6 +23,12 @@ cargo test --all-targets
   rejection before persistence, the documented error shape, RBAC, lock
   refusals, invoice lifecycle, vault and configuration endpoints, email, SSO,
   accounting and scheduler behaviour.
+- **Policy tests** assert invariants the type system does not. The main one is
+  [`tests/store_blocking_policy.rs`](../tests/store_blocking_policy.rs): it
+  scans `src/api` for direct store writes or unbounded listings inside `async fn`
+  bodies and fails, so the pattern documented in
+  [Store access in async handlers](store-access.md) cannot regress. It carries a
+  self-check and an explicit `// store-blocking: allowed — reason` escape hatch.
 - `cargo test --all-targets` runs both groups. CI uses
   `cargo test --locked --all-targets`, so the committed `Cargo.lock` must be the
   resolver's own output.
