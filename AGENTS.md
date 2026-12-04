@@ -60,17 +60,24 @@ every change lands in front of live data and live users.
 
 ### Store access in async handlers
 
-`Store` is `std::fs`. Its writer lock polls a cross-process lock file with
+**This is the standard for every feature, new or existing.** `Store` is
+`std::fs`. Its writer lock polls a cross-process lock file with
 `std::thread::sleep` for up to 5 s, and a listing walks a collection or a date
-range. Both belong on the blocking pool, never on a Tokio worker:
+range. Neither may run on a Tokio worker:
 
 - In an `async fn` under `src/api/`, use `store_blocking(...).await?` for every
   write (`put_/delete_/update_/create_/ensure_/mark_/commit_/remove_/rename_/reset_/write_`)
   and every unbounded read (`list_/merged_/has_`).
 - Bounded point reads (`get_*`) and the `root` / `clone` / `data_dir` accessors
   may stay inline.
+- New code follows the rule. When a change touches an existing handler that
+  still calls the store directly, it converts that call in the same pull
+  request.
 - A reviewed exception is marked `// store-blocking: allowed — <reason>` on the
-  call (or the line above). `tests/store_blocking_policy.rs` enforces the rule.
+  call (or the line above), and the pull request states the reason.
+- `tests/store_blocking_policy.rs` enforces the rule. The full table, examples,
+  the typed-error pattern and the migration steps are in
+  [`docs/store-access.md`](docs/store-access.md).
 
 ### Branching
 

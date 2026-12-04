@@ -35,3 +35,14 @@ decision belongs to.
 load-compatibility behaviour survives; reword only for clarity, never delete.
 
 Inline `//` comments may stay where they explain *why*, capped at about two lines.
+
+## Async code and the store
+
+The store is `std::fs`. A write takes a writer lock that polls a cross-process
+file lock for up to 5 s, and a listing walks a collection. Neither may run on a
+Tokio worker: in an `async fn` under `src/api/`, writes and unbounded listings
+go through `store_blocking(...).await?`; bounded `get_*` reads and the
+`root`/`clone` accessors may stay inline. This is a required rule for new code
+and for existing code you touch, not a preference — see
+[Store access in async handlers](store-access.md) for the table, examples and
+the migration steps. `tests/store_blocking_policy.rs` enforces it.

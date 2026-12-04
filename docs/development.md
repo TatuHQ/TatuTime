@@ -26,6 +26,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
+The test run includes the **store-blocking policy** test. New handlers, and any
+handler you touch, must route writes and unbounded listings through
+`store_blocking(...).await?`; the rule, examples and migration steps are in
+[Store access in async handlers](store-access.md). A direct write or listing in
+an `async fn` fails `cargo test` until it is converted or annotated with
+`// store-blocking: allowed — reason`.
+
 The GUI and the OpenAPI contract are compiled into the binary. `web/` is
 dependency-free vanilla HTML/CSS/JS embedded with rust-embed; there is no GUI
 build step. The API contract is [`openapi.json`](../openapi.json), served at

@@ -50,6 +50,9 @@ guide that matches what you are trying to do.
 
 - [Development](development.md) — local workflow, live reload, contribution and
   release process, repository layout and licence.
+- [Store access in async handlers](store-access.md) — **the standard** for
+  `app.store` calls in async code: what must use `store_blocking`, examples,
+  migration steps and enforcement.
 
 ## User management
 
