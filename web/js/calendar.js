@@ -6,7 +6,7 @@ import { api, fetchAll } from './api.js';
 import { $, announce, el, isoDate, panelRefresh, ubuntuIcon } from './dom.js';
 import { activateSeg } from './route.js';
 import { createSeqGuard } from './seq.js';
-import { MONTH_NAMES, fmtHM, refreshDay, showEntryForm, weekLockIndex } from './timesheet.js';
+import { MONTH_NAMES, fmtHM, openEntryForm, refreshDay, weekLockIndex } from './timesheet.js';
 
 const calSeq = createSeqGuard();
 
@@ -153,8 +153,11 @@ export async function refreshCalendar(date) {
           cls: 'link',
           text: 'Log time',
           on: {
-            click: () => {
-              showEntryForm(true);
+            click: async () => {
+              // #532: open through the shared path so this entry point also
+              // drops a project retired since the picker was rendered; the
+              // event's own date/title go on after the reset it performs.
+              await openEntryForm();
               $('entry-date').value = date;
               $('entry-hours').value = '';
               $('entry-note').value = ev.title;

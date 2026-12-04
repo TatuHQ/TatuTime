@@ -37,6 +37,7 @@ api.get = async (path) => {
   if (path === '/auth/status') return new Promise(() => { });
   window.calls.get.push(path);
   if (path === '/customers') return { customers: [{ id: 'c1', name: 'Active Co', currency: 'EUR', default_rate_minor: 6000, active: true, email: '' }] };
+  if (path.startsWith('/calendar/events')) return { events: [{ start: '2026-11-02T09:00:00', title: 'Standup' }] };
   let m = path.match(/^\\/customers\\/([^/]+)\\/projects$/);
   if (m) return { projects: window.projects[m[1]] || [] };
   m = path.match(/^\\/customers\\/([^/]+)\\/projects\\/([^/]+)\\/tasks$/);
@@ -47,7 +48,7 @@ api.post = async (path, body) => { window.calls.post.push({ path, body }); retur
 state.customers = [{ id: 'c1', name: 'Active Co', currency: 'EUR', default_rate_minor: 6000, active: true, email: '' }];
 initTabs();
 window.h = {
-  state, api, fillCustomerSelect, fillProjectSelect, openEntryForm, resetEntryForm, startEdit, saveEntry,
+  state, api, fillCustomerSelect, fillProjectSelect, openEntryForm, refreshCalendar, resetEntryForm, startEdit, saveEntry,
   wireDayAndCalendar, wireEntryForm, wireSetupPanels,
   projects: window.projects,
   calls: () => window.calls,
@@ -193,6 +194,48 @@ test('the timer bar refetches its project list (#532)', async () => {
   assert.equal(pick(document, 'timerbar').hidden, true, 'the bar collapsed again');
   assert.equal(gets(h).filter((path) => path === '/customers/c1/projects').length, 2,
     'only the expansion refetched, not the collapse');
+  dom.window.close();
+});
+
+test('the calendar "Log time" button refetches the project list (#532)', async () => {
+  const { dom, h, document } = setup('timesheet');
+  choose(h, document, 'entry-customer');
+  await h.fillProjectSelect(pick(document, 'entry-project'), 'c1', null);
+  h.projects.c1[1].active = false; // retire P2 after the picker was last rendered
+
+  await h.refreshCalendar('2026-11-02');
+  const logTime = [...document.querySelectorAll('#calendar-list button')]
+    .find((button) => button.textContent === 'Log time');
+  assert.ok(logTime, 'the calendar event renders its Log time button');
+
+  logTime.click();
+  await waitFor(() => values(document, 'entry-project').length === 2, {
+    message: 'the calendar path to rebuild the picker from the current projects',
+  });
+  assert.deepEqual(values(document, 'entry-project'), ['', 'P1'],
+    'a retired project cannot be picked for a new record from the calendar either');
+  assert.equal(pick(document, 'entry-note').value, 'Standup', "and the event's title still fills the note");
+  dom.window.close();
+});
+
+test('a failed project load is announced and leaves a retry placeholder (#532)', async () => {
+  const { dom, h, document } = setup('timesheet');
+  choose(h, document, 'entry-customer');
+  const realGet = h.api.get;
+  h.api.get = async (path) => {
+    if (path === '/customers/c1/projects') throw new Error('network down');
+    return realGet(path);
+  };
+
+  pick(document, 'day-add').click();
+  await waitFor(() => document.getElementById('live-region').textContent.includes('Projects could not be loaded'), {
+    message: 'the failed project load to be announced instead of dying as an unhandled rejection',
+  });
+  assert.equal(pick(document, 'entry-dialog').open, true, 'the dialog still opens');
+  assert.deepEqual(values(document, 'entry-project'), [''],
+    'the previous options are gone even on failure');
+  assert.match(texts(document, 'entry-project')[0], /pick the customer again/,
+    'and the picker says how to retry');
   dom.window.close();
 });
 
