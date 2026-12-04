@@ -198,7 +198,7 @@ pub async fn me(State(app): State<AppState>, req: axum::extract::Request) -> Api
 
 /// Public: whether an administrator exists yet (drives first-run setup UI).
 pub async fn auth_status(State(app): State<AppState>) -> ApiResult {
-    Ok(Json(serde_json::json!({ "initialised": app.store.has_users()? })).into_response())
+    Ok(Json(serde_json::json!({ "initialised": store_blocking("has_users", &app.store, move |s| s.has_users()).await? })).into_response())
 }
 
 // --------------------------------------------------------------------- sso --

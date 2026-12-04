@@ -190,7 +190,7 @@ pub async fn create_manual_invoice(
     // Thread the clock's date in: the domain is clock-invariant (#261).
     let today = app.clock.today();
     let lines = crate::domain::validate_manual_lines(&input.lines, today, &mut errors);
-    validate_line_projects(&app, &customer.id, &lines, &mut errors)?;
+    validate_line_projects(&app, &customer.id, &lines, &mut errors).await?;
     if !errors.is_empty() {
         return Err(ApiError::validation(errors));
     }
@@ -228,7 +228,10 @@ pub async fn create_manual_invoice(
         subject: String::new(),
         terms: None,
     };
-    let created = app.store.create_invoice(draft)?;
+    let created = store_blocking("create_invoice", &app.store, move |s| {
+        s.create_invoice(draft)
+    })
+    .await?;
     record_timeline(
         &app,
         created.id,
@@ -241,7 +244,7 @@ pub async fn create_manual_invoice(
     Ok((StatusCode::CREATED, Json(created)).into_response())
 }
 
-fn validate_line_projects(
+async fn validate_line_projects(
     app: &AppState,
     customer_id: &Uuid,
     lines: &[crate::domain::InvoiceLine],
@@ -253,7 +256,11 @@ fn validate_line_projects(
     if lines.iter().all(|l| l.project_code.is_none()) {
         return Ok(());
     }
-    let projects = app.store.list_projects(*customer_id)?;
+    let customer_id = *customer_id;
+    let projects = store_blocking("list_projects", &app.store, move |s| {
+        s.list_projects(customer_id)
+    })
+    .await?;
     for (i, l) in lines.iter().enumerate() {
         if let Some(code) = &l.project_code
             && !projects.iter().any(|p| &p.code == code)
@@ -279,7 +286,7 @@ struct EditedInvoice {
 /// Validate and assemble an edit payload against the stored invoice. Tracked
 /// lines must come back exactly as snapshotted; manual lines are re-priced;
 /// legacy/imported fixed lines that carry only an amount keep it verbatim.
-fn assemble_edit(
+async fn assemble_edit(
     app: &AppState,
     invoice: &Invoice,
     edit: &InvoiceEditInput,
@@ -409,7 +416,7 @@ fn assemble_edit(
             ));
         }
     }
-    validate_line_projects(app, &invoice.customer_id, &out_lines, &mut errors)?;
+    validate_line_projects(app, &invoice.customer_id, &out_lines, &mut errors).await?;
     if !errors.is_empty() {
         return Err(ApiError::validation(errors));
     }
@@ -508,7 +515,7 @@ pub async fn update_invoice_draft(
             "issue the draft from the invoice view instead of editing its status",
         )]));
     }
-    let edited = assemble_edit(&app, &invoice, &edit)?;
+    let edited = assemble_edit(&app, &invoice, &edit).await?;
     let candidate = Invoice {
         document: edited.document,
         currency: edited.currency,
@@ -521,7 +528,10 @@ pub async fn update_invoice_draft(
         // stamps identity in place rather than cloning again).
         ..invoice
     };
-    let updated = app.store.replace_invoice_draft(id, candidate)?;
+    let updated = store_blocking("replace_invoice_draft", &app.store, move |s| {
+        s.replace_invoice_draft(id, candidate)
+    })
+    .await?;
     record_timeline(
         &app,
         updated.id,
@@ -556,7 +566,7 @@ pub async fn revise_invoice(
             "this invoice already has a correction revision",
         ));
     }
-    let edited = assemble_edit(&app, &invoice, &edit)?;
+    let edited = assemble_edit(&app, &invoice, &edit).await?;
     let status = edit.status.unwrap_or(invoice.status);
     let mut errors = Vec::new();
     validate_status(status, edited.total_minor, &invoice.payments, &mut errors);
@@ -641,9 +651,10 @@ pub async fn revise_invoice(
     } else {
         Some(super::render_pdf_now(&app, &revision)?)
     };
-    let saved = app
-        .store
-        .create_invoice_revision(invoice.id, revision, pdf.as_deref(), now)?;
+    let saved = store_blocking("create_invoice_revision", &app.store, move |s| {
+        s.create_invoice_revision(invoice.id, revision, pdf.as_deref(), now)
+    })
+    .await?;
     record_timeline(
         &app,
         saved.id,

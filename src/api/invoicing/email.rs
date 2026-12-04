@@ -209,7 +209,7 @@ pub async fn send_invoice_email(
                 .collect(),
         )
     })?;
-    let (filename, pdf) = invoice_pdf_for_delivery(&app, &invoice)?;
+    let (filename, pdf) = invoice_pdf_for_delivery(&app, &invoice).await?;
     let receipts = if include_receipts {
         invoice_receipts(&app, &invoice)?
     } else {
@@ -411,7 +411,7 @@ pub async fn send_invoice_email_copy(
         ));
     }
     let customer = get_customer(&app.store, invoice.customer_id)?;
-    let (filename, pdf) = invoice_pdf_for_delivery(&app, &invoice)?;
+    let (filename, pdf) = invoice_pdf_for_delivery(&app, &invoice).await?;
     let org = org_for(&app)?;
     let subject = format!("Copy of invoice {} for {}", invoice.number, customer.name);
     let text = crate::email::render_copy_email(

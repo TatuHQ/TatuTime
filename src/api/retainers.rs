@@ -39,7 +39,7 @@ fn retainer_json(r: &Retainer) -> serde_json::Value {
 }
 
 pub async fn list_retainers(State(app): State<AppState>) -> ApiResult {
-    let rs = app.store.list_retainers()?;
+    let rs = store_blocking("list_retainers", &app.store, move |s| s.list_retainers()).await?;
     Ok(Json(serde_json::json!({
         "retainers": rs.iter().map(|r| serde_json::json!({
             "id": r.id, "customer_id": r.customer_id, "project_code": r.project_code,
@@ -65,7 +65,10 @@ pub async fn create_retainer(
     ValidJson(input): ValidJson<RetainerCreate>,
 ) -> ApiResult {
     let customer = get_customer(&app.store, input.customer_id)?;
-    let projects = app.store.list_projects(input.customer_id)?;
+    let projects = store_blocking("list_projects", &app.store, move |s| {
+        s.list_projects(input.customer_id)
+    })
+    .await?;
     if !projects.iter().any(|p| p.code == input.project_code) {
         return Err(ApiError::validation(vec![FieldError::new(
             "project_code",
@@ -102,7 +105,11 @@ pub async fn create_retainer(
         })
         .map_err(retainer_error)?;
     }
-    app.store.put_retainer(&r)?;
+    let r_for_store = r.clone();
+    store_blocking("put_retainer", &app.store, move |s| {
+        s.put_retainer(&r_for_store)
+    })
+    .await?;
     app.audit
         .record("retainer_created", &format!("{}", r.id), app.clock.now());
     Ok((StatusCode::CREATED, Json(retainer_json(&r))).into_response())
@@ -144,20 +151,25 @@ async fn ledger_op(
             "at most 500 characters",
         )]));
     }
-    let updated = app
-        .store
-        .update_retainer(id, |r| {
-            r.apply(crate::retainer::TxRequest {
-                kind,
-                amount_minor: input.amount_minor,
-                reason: input.reason,
-                idempotency_key: input.idempotency_key,
-                actor: actor.0.id,
-                now: app.clock.now(),
-                currency_claim: input.currency.as_deref(),
+    let store = app.store.clone();
+    let actor_id = actor.0.id;
+    let now = app.clock.now();
+    let updated = blocking("update_retainer", move || {
+        store
+            .update_retainer(id, |r| {
+                r.apply(crate::retainer::TxRequest {
+                    kind,
+                    amount_minor: input.amount_minor,
+                    reason: input.reason,
+                    idempotency_key: input.idempotency_key,
+                    actor: actor_id,
+                    now,
+                    currency_claim: input.currency.as_deref(),
+                })
             })
-        })
-        .map_err(retainer_update_error)?;
+            .map_err(retainer_update_error)
+    })
+    .await?;
     app.audit.record(
         match kind {
             TxKind::Draw => "retainer_draw",
@@ -193,17 +205,21 @@ pub async fn close_retainer(
     actor: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult {
-    let updated = app
-        .store
-        .update_retainer(id, |r| {
-            if r.status == RetainerStatus::Closed {
-                return Err(crate::retainer::RetainerError::Closed);
-            }
-            r.status = RetainerStatus::Closed;
-            r.closed_at = Some(app.clock.now());
-            Ok(())
-        })
-        .map_err(retainer_update_error)?;
+    let store = app.store.clone();
+    let now = app.clock.now();
+    let updated = blocking("update_retainer", move || {
+        store
+            .update_retainer(id, |r| {
+                if r.status == RetainerStatus::Closed {
+                    return Err(crate::retainer::RetainerError::Closed);
+                }
+                r.status = RetainerStatus::Closed;
+                r.closed_at = Some(now);
+                Ok(())
+            })
+            .map_err(retainer_update_error)
+    })
+    .await?;
     // A second close answers 409 RetainerError::Closed (#187), never a 500 from
     // an error erased to StoreError::Io.
     app.audit.record(

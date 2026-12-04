@@ -14,6 +14,7 @@ mod sync;
 
 use crate::api::{
     ApiError, AppState, FieldError, Invoice, InvoiceError, default_active_true, generate_invoice,
+    store_blocking,
 };
 use crate::time::*;
 use uuid::Uuid;
@@ -70,7 +71,7 @@ pub struct InvoiceInput {
 /// Shared selection pipeline for POST /invoices and /invoices/preview:
 /// gather sources, honour project filtering (#134), build the draft.
 #[allow(clippy::too_many_arguments)]
-fn build_draft(
+async fn build_draft(
     app: &AppState,
     customer: &crate::domain::Customer,
     from: CivilDate,
@@ -82,7 +83,11 @@ fn build_draft(
     // #256: one directory walk of the customer's projects, reused for both the
     // unknown-code check and the selection filter (the staged wizard hit it
     // twice).
-    let all_projects = app.store.list_projects(customer.id)?;
+    let customer_id = customer.id;
+    let all_projects = store_blocking("list_projects", &app.store, move |s| {
+        s.list_projects(customer_id)
+    })
+    .await?;
     if !project_codes.is_empty() {
         for code in project_codes {
             if !all_projects.iter().any(|p| &p.code == code) {
@@ -101,10 +106,10 @@ fn build_draft(
             .filter(|p| project_codes.contains(&p.code))
             .collect()
     };
-    let users = app.store.list_users()?;
-    let entries = app.store.list_range(from, to)?;
-    let expenses = app.store.list_expenses()?;
-    let invoices = app.store.list_invoices()?;
+    let users = store_blocking("list_users", &app.store, move |s| s.list_users()).await?;
+    let entries = store_blocking("list_range", &app.store, move |s| s.list_range(from, to)).await?;
+    let expenses = store_blocking("list_expenses", &app.store, move |s| s.list_expenses()).await?;
+    let invoices = store_blocking("list_invoices", &app.store, move |s| s.list_invoices()).await?;
     // #248: the ONE shared "already invoiced" predicate. Every non-draft
     // invoice (issued, partly paid, paid, written off) contributes its lines as
     // billed work, so no builder can re-bill a settled period.
