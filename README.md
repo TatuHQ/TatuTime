@@ -65,6 +65,10 @@ cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 ```
 
+Every change preserves the rules in
+[docs/design-decisions.md](docs/design-decisions.md); model-assisted work starts
+with [docs/model-playbook.md](docs/model-playbook.md).
+
 Build a release binary:
 
 ```sh
