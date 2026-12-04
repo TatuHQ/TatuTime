@@ -15,7 +15,7 @@ pub fn without_delivery_watermark(bytes: &[u8]) -> Result<Vec<u8>, &'static str>
     let mut document = Document::load_mem(bytes).map_err(|_| "invoice PDF could not be read")?;
     let number = |object: &Object| match object {
         Object::Integer(value) => *value as f32,
-        Object::Real(value) => *value,
+        Object::Real(value) => *value as f32,
         _ => f32::NAN,
     };
     let mut changed = false;
