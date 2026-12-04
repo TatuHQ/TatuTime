@@ -326,7 +326,10 @@ jobs:
             ignore=(--ignorefile .trivyignore)
             echo "using .trivyignore from the repository"
           fi
-          trivy image --image-src docker \
+          # The cache volume is shared by every repo on this runner, so two
+          # scans starting together collide on Trivy's cache lock. Serialize
+          # the scan itself; the image build above stays parallel.
+          flock /root/.cache/trivy/.lock trivy image --image-src docker \
             --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
             "${ignore[@]}" --format table "$IMAGE:sha-$SHORT"
 
