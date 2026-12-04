@@ -9,6 +9,7 @@ use axum::extract::Query;
 use axum::response::IntoResponse;
 
 use super::ApiResult;
+use super::blocking;
 use crate::domain::FieldError;
 use crate::error::ApiError;
 use crate::fx::{self, FxError};
@@ -35,14 +36,18 @@ fn code(field: &str, raw: &str) -> Result<String, ApiError> {
 pub async fn fx_rate(Query(q): Query<FxQuery>) -> ApiResult {
     let from = code("from", &q.from)?;
     let to = code("to", &q.to)?;
-    let rate = fx::convert(&from, &to).map_err(|err| match err {
-        FxError::UnknownCurrency => ApiError::validation(vec![FieldError::new(
-            "to",
-            format!("no published reference rate for {from}/{to}"),
-        )]),
-        // Fail-closed: never invent a rate, and let the caller type one instead.
-        FxError::Unavailable => ApiError::fx_unavailable(),
-    })?;
+    let (f, t) = (from.clone(), to.clone());
+    let rate = blocking("fx_rate", move || {
+        fx::convert(&f, &t).map_err(|err| match err {
+            FxError::UnknownCurrency => ApiError::validation(vec![FieldError::new(
+                "to",
+                format!("no published reference rate for {f}/{t}"),
+            )]),
+            // Fail-closed: never invent a rate, and let the caller type one instead.
+            FxError::Unavailable => ApiError::fx_unavailable(),
+        })
+    })
+    .await?;
     // `date` is null for a currency converted with itself: that identity needs
     // no published table, so it also answers offline.
     let date = rate.date.map(|d| d.to_string());
