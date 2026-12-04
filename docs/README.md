@@ -3,6 +3,14 @@
 Human documentation for operators, administrators and developers. Start with the
 guide that matches what you are trying to do.
 
+## Design decisions
+
+- [Design decisions and invariants](design-decisions.md) — the normative register
+  (D1–D32) every change preserves: architecture, data, API, security and change
+  discipline.
+- [Working with a model](model-playbook.md) — read order, non-negotiables,
+  verification protocol and the failure modes to check before trusting output.
+
 ## Getting started
 
 - [Getting started](getting-started.md) — what TatuTime does, first run, roles,

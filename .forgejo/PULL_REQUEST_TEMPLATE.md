@@ -44,6 +44,8 @@ Closes #NNN
       something is its own pull request, and its body names the break and the
       clients affected.
 - [ ] `docs/` updated when user-visible behaviour, routes or the merge gate change.
+- [ ] [Design decisions](docs/design-decisions.md) reviewed; a new invariant
+      has a policy test and a line in that register.
 - [ ] A renamed **workflow or job** means editing `.forgejo/required-checks.txt` **and**
       Settings → Branches → `main` → Require status checks; only the first leaves every
       check green and every merge refused with "Not all required status checks successful"

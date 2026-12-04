@@ -157,6 +157,12 @@ unclassified — still need review against their release notes before merging.
 
 ### Architecture invariants
 
+The consolidated register every change must preserve is
+[`docs/design-decisions.md`](docs/design-decisions.md) (D1–D32). The model
+workflow — read order, non-negotiables and the verification protocol — is
+[`docs/model-playbook.md`](docs/model-playbook.md). The detail below remains the
+repository-specific source for each decision.
+
 - Money is **minor units** (`u64` cents) and hours are **hundredths** (`u32`);
   floats never touch persisted values. Rate resolution: a project always
   carries its own currency + rate (required, #11); the customer holds the
