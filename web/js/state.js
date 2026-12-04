@@ -3,7 +3,7 @@
 
 
 import { api } from './api.js';
-import { fillSelect } from './dom.js';
+import { announce, fillSelect } from './dom.js';
 
 // ----------------------------------------------------------------- cache ---
 
@@ -81,6 +81,19 @@ export async function fillProjectSelect(select, customerId, selectedCode, includ
         selected: p.code === selectedCode,
       })),
   ]);
+}
+
+// #532: the open path of every new-record project picker. A failed refetch must
+// not leave the form silently empty — a request that dies (offline, 5xx, expired
+// session) leaves a retry placeholder and says so in the live region; picking the
+// customer again calls the same loader, so it is also the retry.
+export async function refreshProjectPicker(select, customerId) {
+  try {
+    await fillProjectSelect(select, customerId, null);
+  } catch (err) {
+    fillSelect(select, [{ value: '', text: 'Projects could not be loaded — pick the customer again' }]);
+    announce(`Projects could not be loaded (${err.message}). Pick the customer again to retry.`);
+  }
 }
 
 // Loads a project's tasks into the given select, with a leading "None".

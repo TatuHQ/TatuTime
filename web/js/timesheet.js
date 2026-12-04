@@ -9,7 +9,7 @@ import { focusInvoice } from './invoices.js';
 import { refreshNotifications } from './notifications.js';
 import { showTimesheet } from './route.js';
 import { createSeqGuard } from './seq.js';
-import { customerName, fillCustomerSelect, fillProjectSelect, fillTaskSelect, state } from './state.js';
+import { customerName, fillCustomerSelect, fillProjectSelect, fillTaskSelect, refreshProjectPicker, state } from './state.js';
 
 const daySeq = createSeqGuard();
 
@@ -379,6 +379,20 @@ export function resetEntryForm() {
   $('entry-form-title').textContent = 'Add an entry';
   $('entry-save').textContent = 'Save entry';
   clearFormError($('entry-error'));
+}
+
+// #532: opening the dialog for a NEW record used to reset only the selected
+// values, so the project picker kept the options of the previous opening and a
+// project retired in Settings since then stayed pickable. `resetEntryForm`
+// stays the synchronous value reset; this is the open path that also refetches
+// the customer's current projects. Pass a null selected code: a new record has
+// no project to keep selectable (unlike `startEdit`, which passes the edited
+// record's project so a retired one remains pickable).
+export async function openEntryForm() {
+  resetEntryForm();
+  showEntryForm(true);
+  $('entry-customer').focus();
+  await refreshProjectPicker($('entry-project'), $('entry-customer').value);
 }
 
 export async function removeEntry(e) {

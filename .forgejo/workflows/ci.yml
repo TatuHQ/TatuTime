@@ -302,6 +302,21 @@ jobs:
             -t "$IMAGE:latest" \
             .
 
+      # The scanner comes from a pinned release, not from the job image: the
+      # version is explicit and checksummed, so a Trivy upgrade is a deliberate
+      # change here instead of whatever ci-base happens to carry (#535).
+      - name: Install the pinned Trivy
+        run: |
+          set -eu
+          version=0.77.0
+          base="https://github.com/aquasecurity/trivy/releases/download/v${version}"
+          tarball="trivy_${version}_Linux-64bit.tar.gz"
+          curl -fsSL "$base/$tarball" -o "/tmp/$tarball"
+          curl -fsSL "$base/trivy_${version}_checksums.txt" -o /tmp/trivy.sums
+          (cd /tmp && grep " $tarball$" trivy.sums | sha256sum -c -)
+          tar -xzf "/tmp/$tarball" -C /usr/local/bin trivy
+          trivy --version
+
       # Scan before publish: nothing reaches the registry unscanned.
       - name: Scan the image (CRITICAL/HIGH, fixed only)
         run: |

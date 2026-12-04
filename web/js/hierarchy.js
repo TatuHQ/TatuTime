@@ -688,6 +688,11 @@ export async function saveProject(evt) {
   try {
     if (original) await api.put(`/customers/${cid}/projects/${encodeURIComponent(original)}`, body);
     else await api.post(`/customers/${cid}/projects`, body);
+    // #532: a save can rename, retire or reactivate a project, so this customer's
+    // cached list is stale — drop it the way removeCustomer drops the entry for
+    // a deleted customer, otherwise pickers and the day/week labels keep
+    // reading the pre-save values.
+    delete state.projectsByCustomer[cid];
     // #182: scope the section to the saved project's customer so the new or
     // renamed row is on screen; carry a rename into the Tasks filters.
     state.projectsFilter = cid;
@@ -722,6 +727,10 @@ export async function removeProject(cid, p) {
   if (!(await askConfirm(`Delete project ${p.code}?`))) return;
   try {
     await api.del(`/customers/${cid}/projects/${encodeURIComponent(p.code)}`);
+    // #532: drop this customer's cached project list so the deleted project
+    // cannot linger in a picker or a day/week label even when the table
+    // render below is superseded by a newer one (see removeCustomer).
+    delete state.projectsByCustomer[cid];
     // Dependent reset (#182): the Tasks filter must not point at a deleted
     // project — drop it back to "all projects" and re-render.
     if (state.tasksCustomer === cid && state.tasksProject === p.code) {

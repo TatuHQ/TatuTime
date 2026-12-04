@@ -16,9 +16,9 @@ import { initSelectMenus } from './select.js';
 import { applyRoute, initRouter, initSegTabs, initSettingsTabs, initTabs, normaliseRoute, refreshTimesheetView, segActiveId, showTimesheet } from './route.js';
 import { addSecret, closeUserForm, closeUserPassword, disableVault, enableVault, initTemplatePreview, newUserForm, paintAccent, refreshAuditLog, refreshSettings, regenerateVault, renderUsers, resetBuiltInLabels, runBackupNow, saveBackupSettings, saveConfig, saveEmailSettings, saveInvoiceTemplate, saveOrgProfile, saveUser, saveUserPassword, sendTestEmail } from './settings.js';
 import { wireImports } from './imports.js';
-import { customerName, fillProjectSelect, fillTaskSelect, loadCustomers, state } from './state.js';
+import { customerName, fillProjectSelect, fillTaskSelect, loadCustomers, refreshProjectPicker, state } from './state.js';
 import { discardTimer, refreshTimer, startTimer, stopTimer } from './timer.js';
-import { commitCell, copyLastWeek, copyPreviousDay, entrySaving, navigateDay, navigateWeek, openWeekRowForm, refreshDay, refreshWeek, resetEntryForm, resetWeekRowForm, saveEntry, saveWeekRow, selectDay, showEntryForm, showWeekRowForm, weekState } from './timesheet.js';
+import { commitCell, copyLastWeek, copyPreviousDay, entrySaving, navigateDay, navigateWeek, openEntryForm, openWeekRowForm, refreshDay, refreshWeek, resetEntryForm, resetWeekRowForm, saveEntry, saveWeekRow, selectDay, showEntryForm, showWeekRowForm, weekState } from './timesheet.js';
 import { initWizard, openWizard } from './wizard.js';
 
 // ---------------------------------------------------------------- boot ---
@@ -82,9 +82,9 @@ export function wireDayAndCalendar() {
       showTimesheet('ts-day');
       await refreshDay();
     }
-    resetEntryForm();
-    showEntryForm(true);
-    $('entry-customer').focus();
+    // #532: open through openEntryForm so the project picker is rebuilt from
+    // the customer's current projects, not the previous opening's options.
+    await openEntryForm();
   });
   $('day-prev').addEventListener('click', () => navigateDay(-1));
   $('day-next').addEventListener('click', () => navigateDay(1));
@@ -514,6 +514,10 @@ export function wireSetupPanels(today) {
     fillCategorySelect();
     $('expense-dialog').showModal();
     $('expense-customer').focus();
+    // #532: the project picker must come from the customer's current list. The
+    // options otherwise persist from the dialog's last opening, so a project
+    // retired in Settings since then stays pickable for a NEW expense.
+    await refreshProjectPicker($('expense-project'), $('expense-customer').value);
     // Derive the billed currency (and clear the conversion fields) for the
     // draft, then again on every pick that can change it.
     await refreshExpenseConversion();
@@ -599,11 +603,16 @@ export function wireSetupPanels(today) {
   $('backup-run').addEventListener('click', runBackupNow);
   $('email-form').addEventListener('submit', saveEmailSettings);
   $('email-test-form').addEventListener('submit', sendTestEmail);
-  $('timer-open').addEventListener('click', () => {
+  $('timer-open').addEventListener('click', async () => {
     const expanded = $('timerbar').hidden;
     $('timerbar').hidden = !expanded;
     $('timer-open').setAttribute('aria-expanded', String(expanded));
-    if (expanded) $('timer-customer').focus();
+    if (!expanded) return; // collapsing the bar leaves the pickers alone
+    // #532: expanding opens the "start a timer" form, so its project picker is
+    // rebuilt from the selected customer's current projects. A null selected
+    // code: a new timer has no project to keep selectable.
+    $('timer-customer').focus();
+    await refreshProjectPicker($('timer-project'), $('timer-customer').value);
   });
   $('timer-cancel').addEventListener('click', () => {
     $('timerbar').hidden = true;
