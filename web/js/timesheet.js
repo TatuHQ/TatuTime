@@ -9,7 +9,7 @@ import { focusInvoice } from './invoices.js';
 import { refreshNotifications } from './notifications.js';
 import { showTimesheet } from './route.js';
 import { createSeqGuard } from './seq.js';
-import { customerName, fillCustomerSelect, fillProjectSelect, fillTaskSelect, state } from './state.js';
+import { customerName, fillCustomerSelect, fillProjectSelect, fillTaskSelect, refreshProjectPicker, state } from './state.js';
 
 const daySeq = createSeqGuard();
 
@@ -391,7 +391,8 @@ export function resetEntryForm() {
 export async function openEntryForm() {
   resetEntryForm();
   showEntryForm(true);
-  await fillProjectSelect($('entry-project'), $('entry-customer').value, null);
+  $('entry-customer').focus();
+  await refreshProjectPicker($('entry-project'), $('entry-customer').value);
 }
 
 export async function removeEntry(e) {

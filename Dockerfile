@@ -58,10 +58,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 # Pinned by digest for reproducibility.
 #
 # The distroless tag lags trixie-security. This overlay takes the patched
-# libzstd1 from the current Debian 13 repository (CVE-2026-124851) and replaces
-# the copy baked into the base image, including its dpkg status fragment so a
-# scanner sees the version that is actually shipped. Remove the overlay once a
-# newer distroless digest carries the fix.
+# libzstd1 (CVE-2026-124851) and libssl3t64 (CVE-2026-107494, CVE-2026-124709)
+# from the current Debian 13 repository and replaces the copies baked into the
+# base image, including their dpkg status fragments so a scanner sees the
+# versions that are actually shipped. Remove the overlay once a newer distroless
+# digest carries the fixes.
 #
 # Harden at runtime (compose does this by default):
 #   --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp
@@ -69,16 +70,23 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime-libs
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends libzstd1 \
+  && apt-get install -y --no-install-recommends libzstd1 libssl3t64 \
   && rm -rf /var/lib/apt/lists/* \
-  && mkdir -p /overlay/usr/lib/x86_64-linux-gnu /overlay/usr/share/doc \
+  && mkdir -p /overlay/usr/lib/x86_64-linux-gnu/engines-3 /overlay/usr/share/doc \
     /overlay/var/lib/dpkg/status.d \
   && cp -a /usr/lib/x86_64-linux-gnu/libzstd.so.1* /overlay/usr/lib/x86_64-linux-gnu/ \
-  && cp -a /usr/share/doc/libzstd1 /overlay/usr/share/doc/ \
+  && cp -a /usr/lib/x86_64-linux-gnu/libcrypto.so.3 /usr/lib/x86_64-linux-gnu/libssl.so.3 \
+    /overlay/usr/lib/x86_64-linux-gnu/ \
+  && cp -a /usr/lib/x86_64-linux-gnu/engines-3/*.so /overlay/usr/lib/x86_64-linux-gnu/engines-3/ \
+  && cp -a /usr/share/doc/libzstd1 /usr/share/doc/libssl3t64 /overlay/usr/share/doc/ \
   && dpkg-query -s libzstd1 > /overlay/var/lib/dpkg/status.d/libzstd1 \
+  && dpkg-query -s libssl3t64 > /overlay/var/lib/dpkg/status.d/libssl3t64 \
   && cd /overlay \
   && find usr/lib/x86_64-linux-gnu/libzstd.so.1* usr/share/doc/libzstd1 \
-    -type f -exec md5sum {} + > var/lib/dpkg/status.d/libzstd1.md5sums
+    -type f -exec md5sum {} + > var/lib/dpkg/status.d/libzstd1.md5sums \
+  && find usr/lib/x86_64-linux-gnu/libcrypto.so.3 usr/lib/x86_64-linux-gnu/libssl.so.3 \
+    usr/lib/x86_64-linux-gnu/engines-3 usr/share/doc/libssl3t64 \
+    -type f -exec md5sum {} + > var/lib/dpkg/status.d/libssl3t64.md5sums
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
 
