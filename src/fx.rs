@@ -143,8 +143,18 @@ fn rates_file() -> Option<String> {
 }
 
 fn fetch() -> Option<String> {
-    let mut response = ureq::get(ECB_URL).call().ok()?;
-    let text = response.body_mut().read_to_string().ok()?;
+    let mut response = ureq::get(ECB_URL)
+        .config()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .call()
+        .ok()?;
+    let text = response
+        .body_mut()
+        .with_config()
+        .limit((MAX_DOC_BYTES + 1) as u64)
+        .read_to_string()
+        .ok()?;
     (text.len() <= MAX_DOC_BYTES).then_some(text)
 }
 
@@ -155,19 +165,20 @@ fn cache() -> &'static Cache {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-/// The process-wide table, refreshed once the TTL has passed. A failed refresh
-/// keeps serving the last known table: its date travels with every rate, so a
-/// caller can always tell how fresh it is. With no table at all this fails.
+/// The process-wide table, refreshed once the TTL has passed. The fetch runs
+/// outside the cache lock, so a slow network call cannot block other callers;
+/// a failed refresh with no usable table answers `Unavailable`.
 fn table() -> Result<Rates, FxError> {
-    let mut guard = cache().lock().map_err(|_| FxError::Unavailable)?;
-    if let Some((fetched_at, rates)) = guard.as_ref()
+    let cached = cache().lock().map_err(|_| FxError::Unavailable)?.clone();
+    if let Some((fetched_at, rates)) = &cached
         && fetched_at.elapsed() < CACHE_TTL
     {
         return Ok(rates.clone());
     }
-    let text = fetch().ok_or(FxError::Unavailable)?;
-    let fresh = parse_ecb(&text).ok_or(FxError::Unavailable)?;
-    *guard = Some((Instant::now(), fresh.clone()));
+    let fresh = fetch()
+        .and_then(|text| parse_ecb(&text))
+        .ok_or(FxError::Unavailable)?;
+    *cache().lock().map_err(|_| FxError::Unavailable)? = Some((Instant::now(), fresh.clone()));
     Ok(fresh)
 }
 
@@ -250,6 +261,13 @@ mod tests {
             parse_ecb("<Cube currency='USD' rate='1.08'/>").is_none(),
             "no date"
         );
+    }
+
+    #[test]
+    fn a_fresh_cache_entry_is_served_without_a_network_fetch() {
+        let rates = parse_ecb(DOC).expect("the ECB document parses");
+        *cache().lock().expect("cache lock") = Some((Instant::now(), rates.clone()));
+        assert_eq!(table().expect("cached table"), rates);
     }
 
     #[test]
