@@ -40,6 +40,7 @@ malformed value is refused the same way and changes nothing.
 | `invoice_reminders_enabled` | boolean | `false` | Email customers about overdue invoices (opt-in) |
 | `public_url` | optional string | unset | Externally reachable base URL used to build links in reminder emails; unset disables timesheet reminders |
 | `reminder_hour` | integer, 0–23 | `16` | Server-local hour at which reminder emails are sent |
+| `month_end_reminders_enabled` | boolean | `false` | Email admins on the last working day of the month |
 | `org_name` | non-blank string | `TatuTime` | Fallback organisation name when the Company name is blank |
 | `sso_admin_group` | string | empty | IdP group mapped to the admin role on SSO login (see [Known limitations](#known-limitations)) |
 | `sso_allowed_domains` | comma-separated string | empty | Email domains trusted for SSO; empty denies every domain |
@@ -182,6 +183,7 @@ the admin API. A provider is enabled only when its token exists.
 | `TATU_INVOICE_REMINDERS_ENABLED` | `false` | Opt-in overdue-invoice reminders | `config.json` key `invoice_reminders_enabled` |
 | `TATU_PUBLIC_URL` | unset | External base URL for links in reminder emails | `config.json` key `public_url` |
 | `TATU_REMINDER_HOUR` | `16` (0–23) | Server-local hour for reminder emails | `config.json` key `reminder_hour` |
+| `TATU_MONTH_END_REMINDERS_ENABLED` | `false` | Email admins on the last working day of the month | `config.json` key `month_end_reminders_enabled` |
 | `TATU_ORG_NAME` | `TatuTime` | Fallback organisation name when the Company profile name is blank | `config.json` key `org_name` |
 | `TATU_BASE_CURRENCY` | unset | ISO 4217 base currency for mixed-currency invoice trends; unset disables conversion | `config.json` key `base_currency` |
 | `TATU_BACKUP_ENABLED` | `false` | Enable scheduled ZIP backups (Settings → Backup) | `config.json` key `backup_enabled` |

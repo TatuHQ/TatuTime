@@ -843,6 +843,14 @@ fn twelve_hour(hour: i64) -> String {
     format!("{h12}:00{suffix}")
 }
 
+/// The month-end reminder for admins (#554). `month` is a display label such as
+/// "October 2026"; `url` is the absolute invoices link.
+pub fn render_month_end_reminder(name: &str, month: &str, org: &str, url: &str) -> String {
+    format!(
+        "{name},\n\nToday is the last working day of {month}. Review the uninvoiced time and issue this month's invoices.\n\nOpen invoices: {url}\n\n{org}\n"
+    )
+}
+
 /// Should an overdue invoice get a reminder now, given a cadence in days since
 /// the last reminder? Pure so the schedule is testable with a `FixedClock`.
 pub fn due_for_reminder(
@@ -859,6 +867,19 @@ pub fn due_for_reminder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn month_end_reminder_names_the_month_and_links_the_invoices() {
+        let text = render_month_end_reminder(
+            "Emanuele",
+            "October 2026",
+            "TatuTime",
+            "https://time.example.test/invoices",
+        );
+        assert!(text.starts_with("Emanuele,\n\nToday is the last working day of October 2026."));
+        assert!(text.contains("Open invoices: https://time.example.test/invoices"));
+        assert!(text.ends_with("TatuTime\n"));
+    }
 
     #[test]
     fn timesheet_reminder_daily_copy_is_exact_and_links_are_absolute() {

@@ -108,6 +108,13 @@ pub const KEYS: &[KeyDef] = &[
         description: "Server-local hour (0-23) at which reminder emails are sent",
     },
     KeyDef {
+        name: "month_end_reminders_enabled",
+        writable: true,
+        env: "TATU_MONTH_END_REMINDERS_ENABLED",
+        kind: Kind::Bool { default: false },
+        description: "Email admins on the last working day of the month to close it",
+    },
+    KeyDef {
         name: "org_name",
         writable: true,
         env: "TATU_ORG_NAME",

@@ -248,6 +248,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &root,
             cfg.get_str("org_name", &tatu_time::appconfig::process_env),
         )),
+        Arc::new(tatu_time::month_end_reminders::MonthEndReminderJob::new(
+            state.store.clone(),
+            state.email.clone(),
+            &root,
+            cfg.get_str("org_name", &tatu_time::appconfig::process_env),
+        )),
         Arc::new(tatu_time::accounting::AccountingRetryJob::new(
             state.store.clone(),
             state.accounting.clone(),
