@@ -25,7 +25,7 @@ renderPdfDocument = async (host) => { host.textContent = 'Rendered invoice'; ret
 ${prelude}
 window.bootTest = {
   dashRenderOverview, refreshInvoices, refreshCustomerPickers,
-  writeOffInvoice, navigateDay, weekLockIndex, state,
+  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip,
   refreshWeek, openWeekRowForm, saveWeekRow, fillProjectSelect, refreshTimeCal, calState,
   openInvoicePreview, closeInvoicePreview, showDeliveryRecord, formatTimelineStamp, startPdfWorker, pdfDeadline,
   // #349 journeys: the invoice action row, the year stepper and the manual
@@ -365,11 +365,34 @@ test('a failed /submissions read keeps the last good lock cache (#574)', async (
   const warm = await context.weekLockIndex();
   assert.ok(warm.ids.has('e1'), 'the warm cache holds the submitted entry');
   const cached = context.peekLockCache();
-  cached.at = 0; // expire the 5s TTL so the next call performs the reads
+  // The 5s TTL is part of the cache contract; expiring it is how a real caller
+  // reaches the reads without sleeping. If the field is renamed, this test must
+  // move with the cache.
+  cached.at = 0;
   fail = true;
   await assert.rejects(() => context.weekLockIndex(), /store unavailable/);
   assert.equal(context.peekLockCache(), cached, 'the warm cache object is not replaced');
   assert.ok(context.peekLockCache().ids.has('e1'), 'the last good locks survive the failure');
+  dom.window.close();
+});
+
+test('the week strip degrades without lock icons when the required read fails (#574)', async () => {
+  const { dom, context, document } = makeDom();
+  context.api.get = async (path) => {
+    if (path.startsWith('/entries')) return { entries: [] };
+    if (path === '/submissions') {
+      const err = new Error('store unavailable');
+      err.status = 503;
+      throw err;
+    }
+    if (path === '/invoices') return { invoices: [] };
+    return {};
+  };
+  await context.refreshWeekStrip(); // must resolve, not reject
+  assert.match(document.getElementById('live-region').textContent,
+    /Week locks unavailable \(store unavailable\)/);
+  assert.match(document.getElementById('week-strip').textContent, /Week total/,
+    'the totals still paint without the lock icons');
   dom.window.close();
 });
 

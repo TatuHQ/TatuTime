@@ -75,8 +75,8 @@ export async function refreshWeekStrip() {
   try {
     stripLocks = await weekLockIndex();
   } catch (err) {
-    announce(`Week locks unavailable (${err.message}); showing totals without lock icons.`);
-    stripLocks = { invoiced: new Map() };
+    announce(`Week locks unavailable (${err?.message ?? String(err)}); showing totals without lock icons.`);
+    stripLocks = { ids: new Set(), invoiced: new Map() };
   }
   const invoicedDates = new Set(
     entries.filter((e) => stripLocks.invoiced.has(e.id)).map((e) => e.date),
