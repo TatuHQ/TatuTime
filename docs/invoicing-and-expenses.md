@@ -282,9 +282,13 @@ org template is never frozen onto a revision or its PDF.
 - `POST /api/invoices/{id}/sent` records the manual "mark as sent" transition
   without sending anything.
 - A daily scheduler job emails reminders for issued, unpaid invoices past their
-  due date. `reminder_days` (`TATU_REMINDER_DAYS`, default 7) sets the minimum
-  interval between reminders for the same invoice; the last-reminded date is
-  persisted so a restart does not re-spam.
+  due date. It is **opt-in**: `invoice_reminders_enabled`
+  (`TATU_INVOICE_REMINDERS_ENABLED`, default **off**) must be enabled in
+  *Settings → Configuration* (or `config.json`) before any reminder is sent; the
+  job re-reads the switch on every run, so it can be stopped without a restart.
+  `reminder_days` (`TATU_REMINDER_DAYS`, default 7) sets the minimum interval
+  between reminders for the same invoice; the last-reminded date is persisted so
+  a restart does not re-spam.
 - If no SMTP host is configured, mail is logged and the transport reports
   `disabled`; invoice and reminder flows still work.
 

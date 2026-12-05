@@ -83,6 +83,13 @@ pub const KEYS: &[KeyDef] = &[
         description: "Days between overdue-invoice email reminders",
     },
     KeyDef {
+        name: "invoice_reminders_enabled",
+        writable: true,
+        env: "TATU_INVOICE_REMINDERS_ENABLED",
+        kind: Kind::Bool { default: false },
+        description: "Email customers about overdue invoices (opt-in; off by default)",
+    },
+    KeyDef {
         name: "org_name",
         writable: true,
         env: "TATU_ORG_NAME",
