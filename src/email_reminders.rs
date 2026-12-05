@@ -205,6 +205,19 @@ impl Job for EmailReminderJob {
         24 * 3600 // daily
     }
     fn run(&self, now: Timestamp) {
+        // #553: customer-facing mail is opt-in. Read the switch per run so the
+        // operator can stop reminders without a restart; an unreadable config
+        // fails closed (no send).
+        let config = match crate::appconfig::AppConfig::load(self.store.root()) {
+            Ok(config) => config,
+            Err(e) => {
+                tracing::error!(error = %e, "invoice reminder config unreadable; not sending");
+                return;
+            }
+        };
+        if !config.get_bool("invoice_reminders_enabled", &crate::appconfig::process_env) {
+            return;
+        }
         let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
         // Resolve the issuing identity once per run, at send time (SET-03).
         let org = self.resolve_org();
@@ -311,6 +324,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn invoice_reminders_are_off_by_default() {
+        use crate::email::RecordingEmailSender;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("data")).unwrap());
+        let recorder = Arc::new(RecordingEmailSender::default());
+        let job =
+            EmailReminderJob::new(store.clone(), recorder.clone(), 7, dir.path(), "Org".into());
+
+        // No config.json: the default is off, so nothing is sent.
+        job.run(Timestamp::now());
+        assert!(recorder.messages().is_empty());
+
+        // Explicitly enabled, but the store has no invoices: still nothing.
+        std::fs::write(
+            store.root().join("config.json"),
+            r#"{"invoice_reminders_enabled": true}"#,
+        )
+        .unwrap();
+        job.run(Timestamp::now());
+        assert!(recorder.messages().is_empty());
+    }
+
     /// SET-03: the reminder body and the attached PDF resolve the organisation
     /// name through the same profile-first rule at send time — a profile name
     /// wins over the config fallback, and clearing it applies without a restart.
@@ -321,6 +358,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path().join("data")).unwrap());
+        std::fs::write(
+            store.root().join("config.json"),
+            r#"{"invoice_reminders_enabled": true}"#,
+        )
+        .unwrap();
         let today = Timestamp::now()
             .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .date();
