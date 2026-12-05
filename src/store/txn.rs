@@ -6,6 +6,24 @@ use super::*;
 use crate::domain::{Entry, InvoiceStatus, PaymentTerms};
 use crate::time::*;
 
+/// #564: every read of an archived invoice PDF goes through the same 8 MiB
+/// cap as the public download helper. A bare `fs::read` here could OOM the
+/// process on a corrupt/oversized archive while issuing or revising.
+fn read_capped_pdf(path: &std::path::Path) -> Result<Vec<u8>, StoreError> {
+    use std::io::Read;
+    // Read at most MAX + 1 bytes: an oversized/corrupt archive is refused
+    // without ever buffering more than the cap, even if the file grows while
+    // it is being read. `fs::read` alone would allocate the whole file first.
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(super::MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > super::MAX_PDF_BYTES {
+        return Err(StoreError::Io("archived PDF exceeds the size cap".into()));
+    }
+    Ok(bytes)
+}
+
 // -------------------------------------------- multi-document transactions --
 //
 // The fs2 write lock is non-reentrant, so handlers must NOT compose
@@ -53,7 +71,7 @@ impl Store {
         let hint = if pdf_path.exists() {
             // Archive already on file (e.g. a retry after the invoice write
             // failed): the historical bytes stand, so hash what is stored.
-            let on_disk = std::fs::read(&pdf_path)?;
+            let on_disk = read_capped_pdf(&pdf_path)?;
             pdf_hint(&invoice.number, &on_disk, now)
         } else {
             std::fs::create_dir_all(self.doc_dir::<Invoice>())?;
@@ -139,7 +157,7 @@ impl Store {
             std::fs::create_dir_all(self.doc_dir::<Invoice>())?;
             write_bytes_atomic(&path, pdf)?;
         }
-        let archived = std::fs::read(&path)?;
+        let archived = read_capped_pdf(&path)?;
         invoice.pdf = Some(pdf_hint(&invoice.number, &archived, now));
         self.write_doc_locked(&invoice)?;
         Ok(invoice)
@@ -184,8 +202,11 @@ impl Store {
         if let Some(bytes) = pdf {
             std::fs::create_dir_all(self.doc_dir::<Invoice>())?;
             write_bytes_atomic(&pdf_path, bytes)?;
-            let archived = std::fs::read(&pdf_path)?;
-            revision.pdf = Some(pdf_hint(&revision.number, &archived, now));
+            // #564: the writer lock is held for the whole transaction and
+            // `bytes` is exactly what was just written, so hashing it in
+            // memory cannot diverge from the archive. Re-reading would only
+            // add an allocation.
+            revision.pdf = Some(pdf_hint(&revision.number, bytes, now));
         }
         self.write_doc_locked(&revision)?;
         original.superseded_by = Some(revision.id);
@@ -801,6 +822,26 @@ mod txn_tests {
         assert_eq!(p2.balance_minor(), 0);
         assert_eq!(p2.payments.len(), 2);
         assert!(p2.paid_at.is_some(), "final settlement stamps paid_at");
+    }
+
+    #[test]
+    fn archived_pdf_reader_enforces_the_size_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.pdf");
+        std::fs::write(&path, vec![0u8; (MAX_PDF_BYTES + 1) as usize]).unwrap();
+        let err = read_capped_pdf(&path).unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Io(message) if message.contains("size cap")),
+            "an oversized archive must be refused, got {err:?}"
+        );
+        std::fs::write(&path, vec![0u8; MAX_PDF_BYTES as usize]).unwrap();
+        assert_eq!(
+            read_capped_pdf(&path).unwrap().len() as u64,
+            MAX_PDF_BYTES,
+            "the cap is inclusive"
+        );
+        std::fs::write(&path, b"%PDF-1.7").unwrap();
+        assert_eq!(read_capped_pdf(&path).unwrap(), b"%PDF-1.7");
     }
 
     #[test]
