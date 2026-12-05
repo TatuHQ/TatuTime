@@ -713,7 +713,9 @@ export async function startApp() {
   // (~17 sequential RTTs used to gate first paint; now ~2).
   const firstPaint = refreshDay();
   $('expense-date').value = today;
-  await Promise.all([
+  // #581: each panel owns its error banner; one failed refresh must not abort
+  // the boot before the sentinel (the E2E gates and real users wait on it).
+  await Promise.allSettled([
     firstPaint,
     refreshWeek(),
     // #140: a deep link (or a plain reload) straight to the Calendar is selected

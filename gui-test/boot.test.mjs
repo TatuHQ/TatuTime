@@ -260,6 +260,33 @@ api.get = async (path) => {
 api.post = async () => ({});
 `;
 
+test('one failed panel does not block the boot sentinel (#581)', async () => {
+  const stub = `
+api.get = async (path) => {
+  if (path === '/auth/status') return { initialised: true };
+  if (path === '/auth/me') return { id: 'a1', name: 'Admin', email: 'a@x.test', role: 'admin' };
+  if (path === '/auth/sso/providers') return { providers: [] };
+  if (path.startsWith('/entries')) {
+    const err = new Error('entries unavailable');
+    err.status = 503;
+    throw err;
+  }
+  return { entries: [], customers: [], projects: [], submissions: [], expenses: [],
+           claims: [], notifications: [], categories: [], item_types: [], timer: null,
+           invoices: [], events: [] };
+};
+api.post = async () => ({});
+`;
+  const { dom, document } = makeDom(stub);
+  // Day and Week both call panelRefresh, which rethrows after painting its
+  // banner. The boot must still reach the sentinel.
+  await waitFor(() => document.documentElement.dataset.booted === 'ready', {
+    message: 'the boot sentinel despite a failed panel refresh',
+  });
+  assert.equal(document.documentElement.dataset.booted, 'ready');
+  dom.window.close();
+});
+
 test('the footer names the running version and build from /healthz', async () => {
   const { dom, document } = makeDom(BOOT_STUB);
   // The probe is a root-route read, not an /api call, and it is the only source
