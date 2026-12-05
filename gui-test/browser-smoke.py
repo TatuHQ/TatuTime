@@ -1490,16 +1490,13 @@ class Gate:
             # Backup rows and the three flat payment-detail rows (bank
             # address, account type, routing number). Mirrors the shell census
             # in gui-test/forms.test.mjs, so the two suites cannot drift.
-            # 182 groups: those rows plus the composed fieldsets, the Contacts
-            # row, the Expense-categories dialog's name field and the three
-            # Backup rows.
-            and counts["groups"] == 182 and counts["labels"] == 174
-            and counts["controls"] == 174
-            # 79: the previous 77 plus the Reports chart's rate/context note
-            # and its empty state.
-            and counts["help"] == 79
-            # 30: the previous 28 plus the two Settings → Backup cards' errors.
-            and counts["messages"] == counts["errorGroups"] == 30,
+            # 184 groups: the previous 182 plus the Reminders dialog's two.
+            and counts["groups"] == 184 and counts["labels"] == 176
+            and counts["controls"] == 176
+            # 80: the previous 79 plus the Reminders dialog's help text.
+            and counts["help"] == 80
+            # 31: the previous 30 plus the Reminders dialog's error line.
+            and counts["messages"] == counts["errorGroups"] == 31,
             f"counts={counts}",
             info=f"{counts['groups']} groups, {counts['help']} help texts, "
                  f"{counts['messages']} validation messages",

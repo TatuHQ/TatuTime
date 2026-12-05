@@ -38,6 +38,7 @@ pub mod sso;
 pub mod store;
 pub mod template;
 mod time;
+pub mod timesheet_reminders;
 pub mod vault;
 
 pub use assets::spawn_web_watcher;
@@ -102,6 +103,8 @@ pub const API_ROUTES: &[(&str, &str, Tier)] = &[
     ("GET", "/api/auth/sso/providers", Tier::Open),
     ("POST", "/api/auth/sso/assertion", Tier::Open),
     // ---- the `protected` sub-router (Tier::Member) ----
+    ("GET", "/api/me/reminders", Tier::Member),
+    ("PUT", "/api/me/reminders", Tier::Member),
     ("GET", "/api/customers", Tier::Member),
     ("POST", "/api/customers", Tier::Member),
     ("GET", "/api/customers/{id}", Tier::Member),

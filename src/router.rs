@@ -108,6 +108,10 @@ pub fn build_router(state: AppState) -> Router {
         // fail-closed when no reference table can be loaded.
         .route("/fx", get(api::fx_rate))
         .route(
+            "/me/reminders",
+            get(api::get_reminders).put(api::put_reminders),
+        )
+        .route(
             "/submissions",
             get(api::list_submissions).post(api::create_submission),
         )

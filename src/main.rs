@@ -242,6 +242,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             // send time through the shared `pdf::Org::resolve` (SET-03).
             cfg.get_str("org_name", &tatu_time::appconfig::process_env),
         )),
+        Arc::new(tatu_time::timesheet_reminders::TimesheetReminderJob::new(
+            state.store.clone(),
+            state.email.clone(),
+            &root,
+            cfg.get_str("org_name", &tatu_time::appconfig::process_env),
+        )),
         Arc::new(tatu_time::accounting::AccountingRetryJob::new(
             state.store.clone(),
             state.accounting.clone(),
