@@ -74,7 +74,27 @@ IDs are stable: quote them in issues and pull requests (`D7`, `D21`).
 | **D31** | Bump the patch in `Cargo.toml`, `Cargo.lock` and `openapi.json` in the same pull request. The merge is released automatically; do not tag by hand. | [AGENTS.md](../AGENTS.md) | `contract_info_version_matches_the_crate`, `release.yml` |
 | **D32** | `docs/` changes with user-visible behaviour, routes, configuration or the merge gate. `AgentRules/` is synced upstream and is never edited here. | [AGENTS.md](../AGENTS.md) | review |
 
+## 7. Code standards from the 2026-12 review
+
+These decisions came out of the backend and frontend review recorded in
+[reviews/CODE_REVIEW_2026-12-05](reviews/CODE_REVIEW_2026-12-05.md). They apply
+to new code and to existing code you touch; the linked issues migrate callers
+that still predate the rule.
+
+| ID | Rule | Detail | Enforced by |
+| --- | --- | --- | --- |
+| **D34** | The GUI follows [frontend-standards](frontend-standards.md): one helper per concern, `textContent` only, `api` for every `/api` call, `createSeqGuard`/`singleFlight`/`panelRefresh`, and the shared dialogs/errors. A standardisation change is **behaviour-preserving**: no visual, layout, copy or interaction change. | [frontend-standards](frontend-standards.md) | review; jsdom and browser gates |
+| **D35** | Persisted state uses one atomic-write helper (write, fsync the file, rename, fsync the parent). Failures are visible: no dropped rename/encode results and no `unwrap_or_default` for state that changes behaviour. | [storage-and-retention](storage-and-retention.md), #566 | review; #566 |
+| **D36** | The reminder jobs are configurations of one toolkit (state, dedupe, audit, absolute-link validation); a fix applies to all three. | [reminders](reminders.md), #567 | job tests |
+| **D37** | A provider push and its sync-ledger record are one operation: the record write is never fire-and-forget, and a failure stops or backs off the batch. | [invoicing-and-expenses](invoicing-and-expenses.md), #565 | review; #565 |
+| **D38** | CPU-bound parsing, decompression and PDF rendering run on the blocking pool, never a Tokio worker. This extends D5 from store I/O to CPU work. | [store-access](store-access.md), #563 | review; #563 |
+| **D39** | Size caps apply on every read path: archived bytes go through the capped helper, never a bare `fs::read`. | [storage-and-retention](storage-and-retention.md), #564 | review; #564 |
+
 ## Adding a feature
+
+For anything under `web/` or `gui-test/`, read
+[frontend-standards](frontend-standards.md) first; a standardisation change is
+behaviour-preserving (D34), and a visual change is a design pull request.
 
 1. **Decide the surface.** Is it a new route, a transition on an existing
    resource, or a GUI-only view? That sets the status code (D12) and the tier
@@ -101,10 +121,10 @@ IDs are stable: quote them in issues and pull requests (`D7`, `D21`).
 ## Changing a decision
 
 Architectural decisions (D1–D10) change through an ADR in
-[`docs/architecture/`](architecture/) plus an entry in this register. Contract
-or security decisions (D11–D28) change with the code, the contract, the tests and
-the detailed page in one pull request. A decision is never changed by quietly
-editing a handler.
+[`docs/architecture/`](architecture/) plus an entry in this register. Contract,
+security or code-standard decisions (D11–D28, D33–D39) change with the code, the
+contract, the tests and the detailed page in one pull request. A decision is
+never changed by quietly editing a handler.
 
 ## Where the detail lives
 
@@ -117,6 +137,8 @@ editing a handler.
 | Timesheet and invoice reminders, schedules, links | [reminders](reminders.md) |
 | Store access in async code | [store-access](store-access.md) |
 | Tests and CI gates | [testing](testing.md) |
+| Frontend code standard | [frontend-standards](frontend-standards.md) |
+| Review verdicts and rejected findings | [reviews](reviews/README.md) |
 | Why the filesystem, entity ownership, seams | [ADR-001](architecture/adr-001-filesystem-and-seams.md) |
 | Repository rules and commands | [AGENTS.md](../AGENTS.md) |
 | Working with a model | [model-playbook](model-playbook.md) |

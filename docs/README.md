@@ -6,8 +6,8 @@ guide that matches what you are trying to do.
 ## Design decisions
 
 - [Design decisions and invariants](design-decisions.md) — the normative register
-  (D1–D32) every change preserves: architecture, data, API, security and change
-  discipline.
+  (D1–D39) every change preserves: architecture, data, API, security, code
+  standards and change discipline.
 - [Working with a model](model-playbook.md) — read order, non-negotiables,
   verification protocol and the failure modes to check before trusting output.
 
@@ -90,6 +90,9 @@ guide that matches what you are trying to do.
 ## Code style
 
 - [Code style](coding-style.md) — the Rust documentation and style bar.
+- [Frontend code standard](frontend-standards.md) — the normative GUI code
+  standard: modules, DOM helpers, API access, state/races, dialogs, accessibility,
+  modern JavaScript, tests and the no-visual-change rule.
 
 ## Historical reviews (frozen)
 
@@ -98,4 +101,4 @@ guide that matches what you are trying to do.
 
 ---
 
-Last verified against TatuTime 0.1.41.
+Last verified against TatuTime 0.2.45.

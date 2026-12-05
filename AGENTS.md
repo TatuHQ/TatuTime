@@ -158,7 +158,7 @@ unclassified — still need review against their release notes before merging.
 ### Architecture invariants
 
 The consolidated register every change must preserve is
-[`docs/design-decisions.md`](docs/design-decisions.md) (D1–D32). The model
+[`docs/design-decisions.md`](docs/design-decisions.md) (D1–D39). The model
 workflow — read order, non-negotiables and the verification protocol — is
 [`docs/model-playbook.md`](docs/model-playbook.md). The detail below remains the
 repository-specific source for each decision.
@@ -278,6 +278,10 @@ repository-specific source for each decision.
   in `web/js/route.js` mirror that list; `tests::route_parity` fails the build if the two drift (#264).
 - `web/` is dependency-free vanilla HTML/CSS/JS embedded via rust-embed (no
   build step). All DOM data is inserted with `textContent`, never `innerHTML`.
+  Follow [`docs/frontend-standards.md`](docs/frontend-standards.md) (D34) for
+  `web/` and `gui-test/`: shared DOM/API/state helpers, no raw `/api` fetch,
+  `createSeqGuard`/`singleFlight`/`panelRefresh`, and **no visual or layout
+  change in a standardisation pull request**.
 - **Auth (#19):** users are file-based (`users/<id>.json`), passwords argon2id,
   sessions are HMAC-signed HttpOnly cookies (`tt_session`). Data routes require a
   valid session; `/api/users` requires `admin`. First-run `/api/auth/bootstrap` creates
