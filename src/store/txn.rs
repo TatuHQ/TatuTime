@@ -14,7 +14,7 @@ fn read_capped_pdf(path: &std::path::Path) -> Result<Vec<u8>, StoreError> {
     // Read at most MAX + 1 bytes: an oversized/corrupt archive is refused
     // without ever buffering more than the cap, even if the file grows while
     // it is being read. `fs::read` alone would allocate the whole file first.
-    let mut file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path)?;
     let mut bytes = Vec::new();
     file.take(super::MAX_PDF_BYTES + 1)
         .read_to_end(&mut bytes)?;
@@ -206,7 +206,7 @@ impl Store {
             // `bytes` is exactly what was just written, so hashing it in
             // memory cannot diverge from the archive. Re-reading would only
             // add an allocation.
-            revision.pdf = Some(pdf_hint(&revision.number, &bytes, now));
+            revision.pdf = Some(pdf_hint(&revision.number, bytes, now));
         }
         self.write_doc_locked(&revision)?;
         original.superseded_by = Some(revision.id);
