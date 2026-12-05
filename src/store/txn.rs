@@ -10,14 +10,14 @@ use crate::time::*;
 /// cap as the public download helper. A bare `fs::read` here could OOM the
 /// process on a corrupt/oversized archive while issuing or revising.
 fn read_capped_pdf(path: &std::path::Path) -> Result<Vec<u8>, StoreError> {
-    // Check the size before allocating, then again after the read to close the
-    // grow-between-stat-and-read race. `fs::read` alone would buffer an
-    // oversized file before the cap could be applied.
-    let metadata = std::fs::metadata(path)?;
-    if metadata.len() > super::MAX_PDF_BYTES {
-        return Err(StoreError::Io("archived PDF exceeds the size cap".into()));
-    }
-    let bytes = std::fs::read(path)?;
+    use std::io::Read;
+    // Read at most MAX + 1 bytes: an oversized/corrupt archive is refused
+    // without ever buffering more than the cap, even if the file grows while
+    // it is being read. `fs::read` alone would allocate the whole file first.
+    let mut file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(super::MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > super::MAX_PDF_BYTES {
         return Err(StoreError::Io("archived PDF exceeds the size cap".into()));
     }
@@ -202,8 +202,10 @@ impl Store {
         if let Some(bytes) = pdf {
             std::fs::create_dir_all(self.doc_dir::<Invoice>())?;
             write_bytes_atomic(&pdf_path, bytes)?;
-            // #564: the file just written is `bytes`; hash it in memory
-            // instead of re-reading an unbounded archive.
+            // #564: the writer lock is held for the whole transaction and
+            // `bytes` is exactly what was just written, so hashing it in
+            // memory cannot diverge from the archive. Re-reading would only
+            // add an allocation.
             revision.pdf = Some(pdf_hint(&revision.number, &bytes, now));
         }
         self.write_doc_locked(&revision)?;
@@ -831,6 +833,12 @@ mod txn_tests {
         assert!(
             matches!(&err, StoreError::Io(message) if message.contains("size cap")),
             "an oversized archive must be refused, got {err:?}"
+        );
+        std::fs::write(&path, vec![0u8; MAX_PDF_BYTES as usize]).unwrap();
+        assert_eq!(
+            read_capped_pdf(&path).unwrap().len() as u64,
+            MAX_PDF_BYTES,
+            "the cap is inclusive"
         );
         std::fs::write(&path, b"%PDF-1.7").unwrap();
         assert_eq!(read_capped_pdf(&path).unwrap(), b"%PDF-1.7");
