@@ -1519,13 +1519,13 @@ mod tests {
             stream.flush().unwrap();
         });
 
-        let sender = SmtpEmailSender::new(SmtpConfig {
+        let config = SmtpConfig {
             host: "127.0.0.1".into(),
             port,
             from: "noreply@example.test".into(),
             username: Some(user.into()),
             password: Some(pass.into()),
-        });
+        };
         let message = EmailMessage {
             to: vec!["client@example.test".into()],
             subject: "test".into(),
@@ -1535,7 +1535,15 @@ mod tests {
             from_name: None,
             reply_to: None,
         };
-        let err = sender.send(&message).unwrap_err();
+        // #560: `send` now refuses credentials on a plaintext port before
+        // connecting. Exercise the SMTP conversation directly so the
+        // credential-redaction contract is still pinned.
+        let stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .ok();
+        let mut conn = SmtpConn { stream };
+        let err = conn.run(&config, &message).unwrap_err();
         server.join().unwrap();
 
         let text = err.to_string();
