@@ -1,5 +1,8 @@
 // web/js/reminders.js — member-facing timesheet reminder preferences.
 
+import { $ } from './dom.js';
+import { api } from './api.js';
+
 export async function openReminders() {
     const prefs = await api.get('/me/reminders');
     $('reminders-mode').value = prefs.mode || 'off';
