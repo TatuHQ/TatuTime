@@ -68,7 +68,16 @@ export async function refreshWeekStrip() {
   for (const e of entries) totals[e.date] = (totals[e.date] || 0) + Math.round(e.hours * 100);
   // A day whose time has been invoiced wears the lock instead of the success
   // tick — the freeze is permanent; the Day view carries the invoice link.
-  const stripLocks = await weekLockIndex();
+  // #574: a failed required lock read must not reject the strip; paint the
+  // totals without lock icons and say why. The Day/Week panels use
+  // panelRefresh and keep their stale-data banner.
+  let stripLocks;
+  try {
+    stripLocks = await weekLockIndex();
+  } catch (err) {
+    announce(`Week locks unavailable (${err?.message ?? String(err)}); showing totals without lock icons.`);
+    stripLocks = { ids: new Set(), invoiced: new Map() };
+  }
   const invoicedDates = new Set(
     entries.filter((e) => stripLocks.invoiced.has(e.id)).map((e) => e.date),
   );
@@ -496,11 +505,14 @@ export async function weekLockIndex() {
     api.get('/submissions'),
     api.get('/invoices'), // admin-only; a member rejection is the normal arm
   ]);
-  if (subsRes.status === 'fulfilled') {
-    for (const s of subsRes.value.submissions || []) {
-      if (s.state === 'submitted' || s.state === 'approved') {
-        for (const id of s.entry_ids || []) locked.add(id);
-      }
+  // #574: the submission read is required. Treating a failed read as an empty
+  // set rendered submitted/approved rows as editable until the TTL expired;
+  // throw instead so panelRefresh shows the stale-data banner and keeps the
+  // last known cache. The invoice read may legitimately 403 for members.
+  if (subsRes.status === 'rejected') throw subsRes.reason;
+  for (const s of subsRes.value.submissions || []) {
+    if (s.state === 'submitted' || s.state === 'approved') {
+      for (const id of s.entry_ids || []) locked.add(id);
     }
   }
   if (invsRes.status === 'fulfilled') {
