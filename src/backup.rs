@@ -315,6 +315,11 @@ fn tar_read_stream<R: Read>(r: &mut R) -> Result<Option<ArchiveEntry>, BackupErr
     }
     let name = cstr(&header[0..100]);
     let size = octal(&header[124..136])? as usize;
+    if size > MAX_ENTRY_BYTES {
+        return Err(BackupError::Corrupt(format!(
+            "archive entry {name:?} declares {size} bytes, above the {MAX_ENTRY_BYTES} byte cap"
+        )));
+    }
     let pad = (512 - (size % 512)) % 512;
     // Caller consumes `size` bytes; we leave body in the stream, and the pad
     // is skipped after the copy. To keep the API honest we wrap the reader:
@@ -436,6 +441,11 @@ fn tar_finish<W: Write>(w: &mut W) -> Result<(), BackupError> {
     Ok(())
 }
 
+/// Largest single archive entry accepted on restore. The largest legitimate
+/// file is an archived PDF (8 MiB); 64 MiB leaves generous headroom while a
+/// corrupt header cannot request a multi-gigabyte allocation.
+const MAX_ENTRY_BYTES: usize = 64 * 1024 * 1024;
+
 fn tar_read<R: Read>(r: &mut R) -> Result<Option<(String, Vec<u8>)>, BackupError> {
     let mut header = [0u8; 512];
     if !read_exact_or_eof(r, &mut header)? {
@@ -446,6 +456,11 @@ fn tar_read<R: Read>(r: &mut R) -> Result<Option<(String, Vec<u8>)>, BackupError
     }
     let name = cstr(&header[0..100]);
     let size = octal(&header[124..136])? as usize;
+    if size > MAX_ENTRY_BYTES {
+        return Err(BackupError::Corrupt(format!(
+            "archive entry {name:?} declares {size} bytes, above the {MAX_ENTRY_BYTES} byte cap"
+        )));
+    }
     let mut bytes = vec![0u8; size];
     r.read_exact(&mut bytes)?;
     let pad = (512 - (size % 512)) % 512;
@@ -1038,6 +1053,28 @@ impl Job for BackupJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn header_with_size(size: usize) -> Vec<u8> {
+        let mut header = vec![0u8; 512];
+        header[..4].copy_from_slice(b"test");
+        let field = format!("{:011o}\0", size);
+        header[124..136].copy_from_slice(field.as_bytes());
+        header
+    }
+
+    #[test]
+    fn an_oversized_entry_is_rejected_before_allocating() {
+        let mut archive = std::io::Cursor::new(header_with_size(MAX_ENTRY_BYTES + 1));
+        assert!(matches!(
+            tar_read(&mut archive),
+            Err(BackupError::Corrupt(_))
+        ));
+        let mut archive = std::io::Cursor::new(header_with_size(MAX_ENTRY_BYTES + 1));
+        assert!(matches!(
+            tar_read_stream(&mut archive),
+            Err(BackupError::Corrupt(_))
+        ));
+    }
 
     fn seed_data(dir: &Path) {
         std::fs::create_dir_all(dir.join("invoices")).unwrap();
