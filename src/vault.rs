@@ -635,8 +635,21 @@ impl SecretVault {
     /// hint needs); enough to tell two keys apart, not to leak an edge.
     pub fn hint(&self, key: &str) -> String {
         match lock(&self.data).get(key) {
-            Some(v) if v.len() >= 2 => format!("••••{}", &v[v.len() - 2..]),
-            Some(_) => "••••".to_string(),
+            Some(v) => {
+                let tail: String = v
+                    .chars()
+                    .rev()
+                    .take(2)
+                    .collect::<Vec<char>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                if tail.chars().count() < 2 {
+                    "••••".to_string()
+                } else {
+                    format!("••••{}", tail)
+                }
+            }
             None => String::new(),
         }
     }
@@ -716,6 +729,19 @@ mod tests {
             v2.get("tatu.api_token").as_deref(),
             Some("unit-test-secret-value-abcdef")
         );
+    }
+
+    #[test]
+    fn hint_uses_chars_for_multibyte_tails() {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = SecretVault::open(dir.path(), Some(KEY)).unwrap().unwrap();
+        vault
+            .put("tatu.unicode_secret", "unit-test-secret-value-🔐🚀")
+            .unwrap();
+        assert_eq!(vault.hint("tatu.unicode_secret"), "••••🔐🚀");
+
+        vault.put("tatu.unicode_short", "é").unwrap();
+        assert_eq!(vault.hint("tatu.unicode_short"), "••••");
     }
 
     #[test]
