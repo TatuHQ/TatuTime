@@ -24,6 +24,7 @@ pub mod fx;
 pub mod harvest;
 pub mod harvest_invoices;
 pub mod lock;
+pub mod month_end_reminders;
 pub mod pdf;
 pub mod providers;
 pub mod ratelimit;

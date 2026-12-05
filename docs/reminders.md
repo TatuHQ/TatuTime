@@ -54,6 +54,23 @@ Already-present customer mail, now **opt-in**:
   reminded date per invoice.
 - The switch is read on every run, so it can be stopped without a restart.
 
+## Month-end reminder (admins)
+
+On the **last Monday–Friday of the month** (a weekend month-end falls back to
+the preceding Friday), at `reminder_hour` in the server's local time zone, every
+active **admin** gets an email to close the month. It sends on the first hourly
+tick within six hours of that hour, so a restart much later does not send a
+late-night reminder.
+
+- Opt-in: `month_end_reminders_enabled` (`TATU_MONTH_END_REMINDERS_ENABLED`,
+  default **off**).
+- One attempt per admin per month; the month is kept in
+  `<data>/month_end_reminders.json`. A failed send is audited and is not retried
+  until the next month (the operator sees the failure in the log/audit).
+- Links use `public_url`; without it, or if it is not an absolute `http(s)` URL,
+  the job logs and skips.
+- The body names the month and links to the invoices register.
+
 ## Settings
 
 | Key / variable | Default | Meaning |
@@ -62,6 +79,7 @@ Already-present customer mail, now **opt-in**:
 | `reminder_hour` / `TATU_REMINDER_HOUR` | `16` | Server-local hour (0–23) at which reminders are sent. |
 | `invoice_reminders_enabled` / `TATU_INVOICE_REMINDERS_ENABLED` | `false` | Enable overdue-invoice reminders. |
 | `reminder_days` / `TATU_REMINDER_DAYS` | `7` | Days between overdue-invoice reminders. |
+| `month_end_reminders_enabled` / `TATU_MONTH_END_REMINDERS_ENABLED` | `false` | Email admins on the last working day of the month. |
 
 ## Safety
 

@@ -493,11 +493,7 @@ fn month_bounds(year: i16, month: i8) -> Option<(CivilDate, CivilDate)> {
 /// The last weekday of a month. Source invoices are normally issued on it, so
 /// a weekend date at the very end of the month still belongs to that month.
 fn last_weekday(year: i16, month: i8) -> Option<CivilDate> {
-    let (_, mut date) = month_bounds(year, month)?;
-    while matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) {
-        date = date.pred_opt()?;
-    }
-    Some(date)
+    crate::time::last_weekday_of_month(year, month)
 }
 
 /// The billing period rule the import follows: an invoice covers the calendar
