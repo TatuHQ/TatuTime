@@ -136,6 +136,7 @@ impl Job for TimesheetReminderJob {
         let org = self.org();
         let (from_name, reply_to) = crate::email_reminders::sender_opt(&self.store);
         let audit = crate::audit::AuditLog::new(self.store.root());
+        let guard = crate::bulk_mail::BulkMailGuard::new(self.store.root());
         let users = match self.store.list_users() {
             Ok(users) => users,
             Err(e) => {
@@ -236,12 +237,13 @@ impl Job for TimesheetReminderJob {
                 from_name: from_name.clone(),
                 reply_to: reply_to.clone(),
             };
-            match self.sender.send(&msg) {
-                Ok(()) => {
+            match guard.deliver(&cfg, self.sender.as_ref(), &msg, "timesheet", now) {
+                Ok(crate::bulk_mail::BulkOutcome::Sent) => {
                     state.insert(key, day);
                     changed = true;
                     audit.record("timesheet_reminder_sent", &user.email, now);
                 }
+                Ok(_) => {}
                 Err(e) => {
                     tracing::error!(error = %e, email = %user.email, "timesheet reminder failed");
                     audit.record("timesheet_reminder_failed", &user.email, now);

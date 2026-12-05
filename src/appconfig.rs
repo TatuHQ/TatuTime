@@ -115,6 +115,35 @@ pub const KEYS: &[KeyDef] = &[
         description: "Email admins on the last working day of the month to close it",
     },
     KeyDef {
+        name: "bulk_mail_daily_limit",
+        writable: true,
+        env: "TATU_BULK_MAIL_DAILY_LIMIT",
+        kind: Kind::Int {
+            min: 1,
+            max: 10_000,
+            default: 200,
+        },
+        description: "Maximum automated reminder emails per day across all reminder kinds",
+    },
+    KeyDef {
+        name: "bulk_mail_cooldown_hours",
+        writable: true,
+        env: "TATU_BULK_MAIL_COOLDOWN_HOURS",
+        kind: Kind::Int {
+            min: 0,
+            max: 168,
+            default: 12,
+        },
+        description: "Hours before the same recipient can receive another automated reminder (0 disables)",
+    },
+    KeyDef {
+        name: "bulk_mail_dry_run",
+        writable: true,
+        env: "TATU_BULK_MAIL_DRY_RUN",
+        kind: Kind::Bool { default: false },
+        description: "Log automated reminders without sending them",
+    },
+    KeyDef {
         name: "org_name",
         writable: true,
         env: "TATU_ORG_NAME",

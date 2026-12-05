@@ -13,6 +13,7 @@ pub mod auth;
 pub mod backup;
 pub mod budgets;
 pub mod buildinfo;
+pub mod bulk_mail;
 pub mod calendar;
 pub mod calendar_oauth;
 pub mod clock;

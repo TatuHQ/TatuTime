@@ -56,7 +56,7 @@ IDs are stable: quote them in issues and pull requests (`D7`, `D21`).
 | **D24** | Security headers (CSP, HSTS policy, frame/type/referrer) come from the router. `X-Forwarded-Host` is never trusted; the proxy must forward `Host`. | [security](security.md#response-headers) | header tests |
 | **D25** | Reads are never blocked. A write to a frozen record is refused; if the lock state cannot be verified, refuse fail-closed with `503 lock_unavailable`. The check runs **inside** the write transaction. Providers: invoice, submission, claim, import. | [security](security.md#record-locks-and-invoice-permanence) | `src/lock.rs`, transaction tests |
 | **D26** | Outbound email validates headers (control characters rejected), sets timeouts and caps sizes. There is no hosted payment provider — do not reintroduce one. | [invoicing-and-expenses](invoicing-and-expenses.md#pdfs-email-and-reminders) | email tests |
-| **D33** | Bulk reminder email is opt-in and deduplicated: timesheet reminders are per-user and default off, invoice reminders are operator-enabled, and a run sends at most one message per recipient. Links are built from `public_url`; without it the link-bearing reminders are skipped. | [reminders](reminders.md) | job + contract tests |
+| **D33** | Bulk reminder email is opt-in and deduplicated: timesheet reminders are per-user and default off, invoice/month-end reminders are operator-enabled, and a run sends at most one message per recipient. Every automated send passes a shared daily budget, per-recipient cooldown and dry-run switch; links are built from `public_url`. | [reminders](reminders.md) | `bulk_mail` tests, job tests |
 
 ## 5. Frontend
 
