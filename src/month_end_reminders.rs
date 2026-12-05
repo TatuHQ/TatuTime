@@ -141,6 +141,7 @@ impl Job for MonthEndReminderJob {
         let mut state = self.load_state();
         let mut changed = false;
 
+        let guard = crate::bulk_mail::BulkMailGuard::new(self.store.root());
         for user in users {
             if !(user.active && user.role == Role::Admin && !user.email.trim().is_empty()) {
                 continue;
@@ -163,12 +164,16 @@ impl Job for MonthEndReminderJob {
             };
             // One attempt per admin per month: a failure is audited and is not
             // retried every hour for the rest of the day.
-            let outcome = self.sender.send(&msg);
-            state.insert(key, month.clone());
-            changed = true;
-            match outcome {
-                Ok(()) => audit.record("month_end_reminder_sent", &user.email, now),
+            match guard.deliver(&cfg, self.sender.as_ref(), &msg, "month_end", now) {
+                Ok(crate::bulk_mail::BulkOutcome::Sent) => {
+                    state.insert(key, month.clone());
+                    changed = true;
+                    audit.record("month_end_reminder_sent", &user.email, now);
+                }
+                Ok(_) => {}
                 Err(e) => {
+                    state.insert(key, month.clone());
+                    changed = true;
                     tracing::error!(error = %e, "month-end reminders: send failed");
                     audit.record("month_end_reminder_failed", &user.email, now);
                 }

@@ -218,6 +218,8 @@ impl Job for EmailReminderJob {
         if !config.get_bool("invoice_reminders_enabled", &crate::appconfig::process_env) {
             return;
         }
+        let guard = crate::bulk_mail::BulkMailGuard::new(self.store.root());
+        let audit = crate::audit::AuditLog::new(self.store.root());
         let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
         // Resolve the issuing identity once per run, at send time (SET-03).
         let org = self.resolve_org();
@@ -269,7 +271,7 @@ impl Job for EmailReminderJob {
                 payment.as_deref(),
             );
             let msg = EmailMessage {
-                to: vec![billing_email],
+                to: vec![billing_email.clone()],
                 subject: format!("Overdue invoice {}", inv.number),
                 text,
                 html: None,
@@ -278,11 +280,16 @@ impl Job for EmailReminderJob {
                 from_name: sender_opt(&self.store).0,
                 reply_to: sender_opt(&self.store).1,
             };
-            match self.sender.send(&msg) {
-                Ok(()) => {
+            match guard.deliver(&config, self.sender.as_ref(), &msg, "invoice", now) {
+                Ok(crate::bulk_mail::BulkOutcome::Sent) => {
                     state.insert(inv.id.to_string(), today);
+                    audit.record("invoice_reminder_sent", &billing_email, now);
                 }
-                Err(e) => tracing::warn!(invoice = %inv.number, error = %e, "reminder send failed"),
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!(invoice = %inv.number, error = %e, "reminder send failed");
+                    audit.record("invoice_reminder_failed", &billing_email, now);
+                }
             }
         }
         self.save_state(&state);
@@ -360,7 +367,7 @@ mod tests {
         let store = Arc::new(Store::open(dir.path().join("data")).unwrap());
         std::fs::write(
             store.root().join("config.json"),
-            r#"{"invoice_reminders_enabled": true}"#,
+            r#"{"invoice_reminders_enabled": true, "bulk_mail_cooldown_hours": 0}"#,
         )
         .unwrap();
         let today = Timestamp::now()

@@ -80,11 +80,46 @@ late-night reminder.
 | `invoice_reminders_enabled` / `TATU_INVOICE_REMINDERS_ENABLED` | `false` | Enable overdue-invoice reminders. |
 | `reminder_days` / `TATU_REMINDER_DAYS` | `7` | Days between overdue-invoice reminders. |
 | `month_end_reminders_enabled` / `TATU_MONTH_END_REMINDERS_ENABLED` | `false` | Email admins on the last working day of the month. |
+| `bulk_mail_daily_limit` / `TATU_BULK_MAIL_DAILY_LIMIT` | `200` | Maximum reminder emails per server-local day across all kinds. |
+| `bulk_mail_cooldown_hours` / `TATU_BULK_MAIL_COOLDOWN_HOURS` | `12` | Hours before the same recipient can receive another reminder (`0` disables). |
+| `bulk_mail_dry_run` / `TATU_BULK_MAIL_DRY_RUN` | `false` | Log what would be sent without sending or counting it. |
 
 ## Safety
 
 Bulk mail is opt-in and deduplicated: timesheet reminders are per-user and
-default off, invoice reminders are operator-enabled, and each run sends at most
-one message per recipient. Successful and failed sends are written to the audit
-log (recipient + kind + outcome, never a body or a secret). The broader SMTP
-anti-abuse policy is tracked in #551.
+default off, invoice reminders and month-end reminders are operator-enabled,
+and each run sends at most one message per recipient. Every automated reminder
+also passes a shared guard:
+
+- **Daily budget** — `bulk_mail_daily_limit` (default 200) caps all reminder
+  emails per server-local day; once reached, further sends are skipped and
+  logged.
+- **Per-recipient cooldown** — `bulk_mail_cooldown_hours` (default 12; `0`
+  disables) skips an address that received any reminder within the window, so a
+  bug cannot burst the same recipient.
+- **Dry-run** — `bulk_mail_dry_run` (default off) logs what would be sent
+  without sending or counting it.
+
+The guard's state is `<data>/bulk_mail.json` (local date, send count, and the
+last-sent time per recipient). A skipped send is retried on the next hourly tick
+while the reminder is still due (a timesheet reminder until the day ends, a
+month-end reminder within its six-hour window); a dry-run or a skip never
+updates the per-user/month state. Successful and failed sends are written to the
+audit log (recipient + kind + outcome, never a body or a secret).
+
+## Deliverability
+
+The app sends through the SMTP relay configured in *Settings → Email*; the
+relay and the domain are the operator's responsibility. To keep reminders out of
+spam folders and protect the domain's reputation:
+
+- Send through a submission account you control — never an open relay — and
+  keep its credentials in the vault or environment.
+- Publish **SPF** for the sending domain (including the relay), **DKIM**-sign
+  with the relay's selector, and a **DMARC** policy (start at `p=none`, then
+  move to quarantine/reject once aligned mail passes).
+- Prefer a **dedicated subdomain** (for example `time.example.com`) so reminder
+  reputation is isolated from human mail.
+- Keep `bulk_mail_daily_limit` modest for your volume and watch the relay's
+  bounce and complaint reports. The app records failures but does not process
+  bounces (it has no IMAP reader).
