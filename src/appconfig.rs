@@ -121,7 +121,7 @@ pub const KEYS: &[KeyDef] = &[
         kind: Kind::Int {
             min: 1,
             max: 10_000,
-            default: 200,
+            default: 20,
         },
         description: "Maximum automated reminder emails per day across all reminder kinds",
     },
