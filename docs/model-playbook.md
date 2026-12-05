@@ -12,10 +12,12 @@ no change.
 ## Read order
 
 1. [`AGENTS.md`](../AGENTS.md) — repository rules, commands, release discipline.
-2. [`design-decisions.md`](design-decisions.md) — the decision register (D1–D32).
+2. [`design-decisions.md`](design-decisions.md) — the decision register (D1–D39).
 3. The detail page for the area you will touch:
    [security](security.md), [storage](storage-and-retention.md),
-   [API](api.md), [invoicing](invoicing-and-expenses.md).
+   [API](api.md), [invoicing](invoicing-and-expenses.md), and
+   [frontend-standards](frontend-standards.md) for anything under `web/` or
+   `gui-test/`.
 4. [`store-access.md`](store-access.md) if the change touches the store.
 5. [`testing.md`](testing.md) before running the gates.
 
@@ -36,7 +38,14 @@ file that looks wrong.
   (D17).
 - **Validate before writing.** No partial persistence (D13).
 - **One error shape.** No paths, stack traces or secrets in a response (D11).
-- **Store writes and unbounded listings never run on a Tokio worker** (D5).
+- **Store writes and unbounded listings never run on a Tokio worker** (D5);
+  CPU-bound parsing, decompression and PDF rendering do not either (D38).
+- **The GUI is standardised, never redesigned** in a code change: follow
+  [frontend-standards](frontend-standards.md), and keep the same markup, classes,
+  copy and layout (D34).
+- **Persisted state and sync records are part of the operation** (D35, D37):
+  no fire-and-forget writes, no `unwrap_or_default` for state that changes
+  behaviour, and a size cap on every read path (D39).
 - **Bump the version** in `Cargo.toml`, `Cargo.lock` and `openapi.json` (D31).
 - **Run the gates and paste the output.** Do not claim a test passed without
   running it.
@@ -54,7 +63,8 @@ to claim:
 | "This identifier is trusted" | Follow it to the store or the domain check; is it scoped to the session user (`visible_to`, ownership)? |
 | "Line N is wrong" | Quote the enclosing function name and the exact line from the current tree. Line numbers drift; never invent one. |
 | "The severity is critical" | State the reachable path, the attacker, and the impact. A client-side validation gap that the server rejects is not critical. |
-| "The tests pass" | Run `cargo test --locked --all-targets` and paste the summary. |
+| "This GUI change is standardisation" | Prove the UI is unchanged: same markup/classes/copy/focus order, shared helpers used, and the jsdom + real-browser gates pass (D34). A pixel or layout change is a design PR. |
+| "The tests pass" | Run `cargo test --locked --all-targets` and paste the summary; for the GUI, also paste the jsdom/contrast/browser results. |
 | "This is a bug" | Check whether the behaviour is a documented trade-off (e.g. rate-limit eviction is deliberately fail-open). |
 
 When a claim fails verification, say so. Withdrawing a wrong finding is a
@@ -102,7 +112,8 @@ These are the errors models actually made on this repository; check for them:
 ## Implementing a change with a model
 
 1. Branch from `main`; never commit to `main`.
-2. Read the decision IDs that apply and the detail page for the area.
+2. Read the decision IDs that apply and the detail page for the area; for `web/`
+   or `gui-test/`, read [frontend-standards](frontend-standards.md).
 3. Make the smallest change that satisfies the feature; no drive-by refactors.
 4. Add or update contract tests for valid and invalid shapes; add a policy test
    if the change introduces an invariant.
