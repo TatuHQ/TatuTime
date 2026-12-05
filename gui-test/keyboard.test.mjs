@@ -373,6 +373,31 @@ test('confirm dialog focuses in on open, ESC closes and returns focus (#232 inc 
     dom.window.close();
 });
 
+test('a second shared dialog settles the pending one as cancel (#573)', async () => {
+    const { dom, d, document } = dialogSetup();
+    await settle(document);
+    const dlg = document.getElementById('app-dialog');
+    let firstSeen = null;
+    const first = d.showDialog({ title: 'First', message: 'First request', cancelLabel: 'Cancel' })
+        .then((result) => { firstSeen = result; return result; });
+    assert.ok(dialogOpen(dlg), 'the first dialog opens');
+    const second = d.showDialog({ title: 'Second', message: 'Second request', cancelLabel: 'Cancel' });
+    // The old implementation overwrote __resolve and left `first` pending.
+    const firstResult = await Promise.race([
+        first,
+        new Promise((resolve) => setTimeout(() => resolve('timeout'), 250)),
+    ]);
+    assert.equal(firstResult, 'cancel', 'the displaced dialog resolves as cancel');
+    assert.equal(firstSeen, 'cancel', 'the displaced caller continuation sees cancel, not a hang');
+    assert.equal(document.getElementById('dlg-title').textContent, 'Second',
+        'the newest dialog owns the shared element');
+    assert.equal(document.activeElement.id, 'dlg-ok',
+        'the newest dialog keeps focus after the displaced continuation runs');
+    escape(dom, dlg);
+    assert.equal(await second, 'cancel', 'the newest dialog still closes normally');
+    dom.window.close();
+});
+
 test('customer dialog focuses in, ESC closes, focus and name resolve (#232 inc 4)', async () => {
     const { dom, document } = dialogSetup();
     await settle(document);

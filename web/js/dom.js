@@ -200,6 +200,11 @@ export function dlgSettle(result) {
 
 export function showDialog({ title, message, input = null, value = '', okLabel = 'OK', cancelLabel = null }) {
   return new Promise((resolve) => {
+    const dlg = $('app-dialog');
+    // #573: the shared dialog has one resolver. A second open must settle the
+    // first as cancel instead of overwriting it and leaving the earlier
+    // `await` pending forever.
+    if (dlg.__resolve) dlgSettle('cancel');
     $('dlg-title').textContent = title;
     $('dlg-message').textContent = message;
     const wrap = $('dlg-input-wrap');
@@ -211,7 +216,6 @@ export function showDialog({ title, message, input = null, value = '', okLabel =
     const cancel = $('dlg-cancel');
     cancel.textContent = cancelLabel || 'Cancel';
     cancel.hidden = !cancelLabel;
-    const dlg = $('app-dialog');
     dlg.__resolve = resolve;
     dlg.__inputMode = !!input;
     if (typeof dlg.showModal === 'function') dlg.showModal();
