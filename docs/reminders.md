@@ -80,7 +80,7 @@ late-night reminder.
 | `invoice_reminders_enabled` / `TATU_INVOICE_REMINDERS_ENABLED` | `false` | Enable overdue-invoice reminders. |
 | `reminder_days` / `TATU_REMINDER_DAYS` | `7` | Days between overdue-invoice reminders. |
 | `month_end_reminders_enabled` / `TATU_MONTH_END_REMINDERS_ENABLED` | `false` | Email admins on the last working day of the month. |
-| `bulk_mail_daily_limit` / `TATU_BULK_MAIL_DAILY_LIMIT` | `200` | Maximum reminder emails per server-local day across all kinds. |
+| `bulk_mail_daily_limit` / `TATU_BULK_MAIL_DAILY_LIMIT` | `20` | Maximum reminder emails per server-local day across all kinds. |
 | `bulk_mail_cooldown_hours` / `TATU_BULK_MAIL_COOLDOWN_HOURS` | `12` | Hours before the same recipient can receive another reminder (`0` disables). |
 | `bulk_mail_dry_run` / `TATU_BULK_MAIL_DRY_RUN` | `false` | Log what would be sent without sending or counting it. |
 
@@ -91,7 +91,7 @@ default off, invoice reminders and month-end reminders are operator-enabled,
 and each run sends at most one message per recipient. Every automated reminder
 also passes a shared guard:
 
-- **Daily budget** — `bulk_mail_daily_limit` (default 200) caps all reminder
+- **Daily budget** — `bulk_mail_daily_limit` (default 20) caps all reminder
   emails per server-local day; once reached, further sends are skipped and
   logged.
 - **Per-recipient cooldown** — `bulk_mail_cooldown_hours` (default 12; `0`
