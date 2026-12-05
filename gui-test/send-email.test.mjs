@@ -31,6 +31,8 @@ const CUSTOMER = {
     ],
 };
 const INVOICE = { id: 'i1', number: 'INV-0001', customer_id: 'c1' };
+const OTHER_CUSTOMER = { id: 'c2', name: 'Other Co', email: 'zoe@other.test', contacts: [] };
+const OTHER_INVOICE = { id: 'i2', number: 'INV-0002', customer_id: 'c2' };
 
 function setup({
     adminEmail = { configured: true, transport: 'smtp' },
@@ -38,6 +40,7 @@ function setup({
     postError = null,
     org = { accountant_email: 'books@tatutime.test' },
     receipts = [],
+    holdReceipts = false,
 } = {}) {
     const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/' });
     const { window } = dom;
@@ -55,6 +58,12 @@ function setup({
       window.__adminEmail = ${JSON.stringify(adminEmail)};
       window.__org = ${JSON.stringify(org)};
       window.__receipts = ${JSON.stringify(receipts)};
+      window.__holdReceipts = ${holdReceipts};
+      window.__receiptQueue = [];
+      window.__releaseReceipt = (index) => {
+        const release = window.__receiptQueue[index];
+        if (release) release();
+      };
       window.__postError = ${JSON.stringify(postError)};
       window.__postResult = ${JSON.stringify(postResult || {
         sent_to: 'ada@tatutime.test',
@@ -73,7 +82,14 @@ function setup({
           return window.__adminEmail;
         }
         if (path === '/admin/org') return window.__org;
-        if (path === '/invoices/i1/receipts') return { receipts: window.__receipts };
+        if (path.startsWith('/invoices/') && path.endsWith('/receipts')) {
+          if (window.__holdReceipts) {
+            return new Promise((resolve) => {
+              window.__receiptQueue.push(() => resolve({ receipts: window.__receipts }));
+            });
+          }
+          return { receipts: window.__receipts };
+        }
         if (path === '/customers') return { customers: [${JSON.stringify(CUSTOMER)}] };
         return {};
       };
@@ -140,6 +156,34 @@ test('clicking #ip-send opens the recipient dialog and sends nothing', async () 
     }));
     await waitFor(() => !isOpen(dlgOf(document)), { message: 'Escape to close the dialog' });
     assert.equal(document.activeElement.id, 'ip-send', 'focus returns to the opener');
+    dom.window.close();
+});
+
+test('an older open cannot paint its recipients over a newer invoice', async () => {
+    const { dom, document, window, t } = setup({ holdReceipts: true });
+    await settleBoot(document);
+    t.state.customers.push(OTHER_CUSTOMER);
+
+    // Two opens are in flight; resolve the newer one first, then let the older
+    // one complete last. Before the generation guard the stale completion
+    // re-rendered A's addresses while `sendEmail.invoice` was B.
+    const first = t.openSendEmailDialog(INVOICE, null);
+    const second = t.openSendEmailDialog(OTHER_INVOICE, null);
+    await waitFor(() => window.__receiptQueue.length === 2, {
+        message: 'both recipient loads to be in flight',
+    });
+    window.__releaseReceipt(1);
+    await second;
+    window.__releaseReceipt(0);
+    await first;
+
+    assert.match(document.getElementById('send-email-invoice').textContent, /INV-0002/);
+    assert.deepEqual(boxes(document).map((box) => box.value), ['zoe@other.test'],
+        'only the newest invoice\'s customer is listed');
+    assert.deepEqual(checked(document), ['zoe@other.test'],
+        'the newest invoice keeps its own default recipient');
+    assert.ok(isOpen(dlgOf(document)), 'the dialog stays open for the newest invoice');
+    assert.equal(t.calls().length, 0, 'opening and resolving still sends nothing');
     dom.window.close();
 });
 

@@ -353,6 +353,11 @@ const sendEmail = {
   receipts: [],
 };
 
+// #576: the dialog is a singleton and its recipient list is rendered after two
+// awaits. Increment on every open/close so only the newest open may paint; a
+// stale completion must not pair invoice B's send with customer A's addresses.
+let sendEmailSeq = 0;
+
 /// Addresses known for a customer, billing first. The flagged billing contact
 /// wins; without one the legacy `email` is the default. Duplicates collapse
 /// case-insensitively onto the first spelling.
@@ -494,6 +499,7 @@ async function resolveCustomer(customerId) {
 export async function openSendEmailDialog(inv, opener = null) {
   const dlg = $('send-email-dialog');
   if (!dlg || !inv) return;
+  const seq = ++sendEmailSeq;
   sendEmail.invoice = inv;
   sendEmail.opener = opener || (document.activeElement !== document.body ? document.activeElement : null);
   clearFormError($('send-email-error'));
@@ -508,6 +514,7 @@ export async function openSendEmailDialog(inv, opener = null) {
     resolveCustomer(inv.customer_id),
     invoiceReceiptCandidates(inv),
   ]);
+  if (seq !== sendEmailSeq || sendEmail.invoice !== inv) return;
   const candidates = emailCandidates(customer);
   sendEmail.defaultRecipient = (candidates.find((c) => c.checked) || {}).email || '';
   renderSendEmailCandidates(candidates);
@@ -520,10 +527,10 @@ export async function openSendEmailDialog(inv, opener = null) {
   // has no address on file.
   const first = $('send-email-recipients').querySelector('input[type="checkbox"]');
   (first || $('send-email-send') || $('send-email-close')).focus();
-  refreshSendEmailNotice();
+  refreshSendEmailNotice(seq, inv);
 }
 
-async function refreshSendEmailNotice() {
+async function refreshSendEmailNotice(seq, inv) {
   let settings = null;
   try {
     settings = await api.get('/admin/email');
@@ -533,7 +540,7 @@ async function refreshSendEmailNotice() {
     if (err?.status !== 503) return;
     settings = { configured: false };
   }
-  if (!sendEmail.invoice) return; // closed while the probe was in flight
+  if (seq !== sendEmailSeq || sendEmail.invoice !== inv) return; // superseded or closed mid-probe
   const configured = !settings || settings.configured !== false;
   sendEmail.configured = configured;
   $('send-email-notice').hidden = configured;
@@ -545,6 +552,7 @@ async function refreshSendEmailNotice() {
 export function closeSendEmailDialog() {
   const dlg = $('send-email-dialog');
   if (!dlg) return;
+  sendEmailSeq += 1; // invalidate any open still waiting on its customer/receipts
   const opener = sendEmail.opener;
   sendEmail.invoice = null;
   sendEmail.opener = null;
