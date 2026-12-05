@@ -434,7 +434,8 @@ impl EmailSender for SmtpEmailSender {
         // plaintext relays remain supported.
         if self.config.username.is_some() && self.config.password.is_some() {
             return Err(EmailError::Transport(
-                "SMTP authentication requires TLS; use port 465 (implicit TLS) or 587 (STARTTLS)".into(),
+                "SMTP authentication requires TLS; use port 465 (implicit TLS) or 587 (STARTTLS)"
+                    .into(),
             ));
         }
         let stream = std::net::TcpStream::connect((self.config.host.as_str(), self.config.port))
