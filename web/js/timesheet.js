@@ -517,11 +517,18 @@ export async function weekLockIndex() {
   return weekLockCache;
 }
 
+/** Copy the cached lock set and add imported-invoiced ids without touching it. */
+export function withImportedLocks(ids, entries) {
+  const locked = new Set(ids);
+  for (const entry of entries) if (entry.imported?.origin.invoiced) locked.add(entry.id);
+  return locked;
+}
+
 // #108: the day view now shares this cache, so a mutation that changes lock
 // state (submit/decide/issue/pay) must drop it — otherwise a refresh within
 // the TTL renders stale locks.
 export function invalidateLockCache() {
-  weekLockCache = { at: 0, ids: null };
+  weekLockCache = { at: 0, ids: null, invoiced: null };
 }
 
 export function weekShort(dateStr) {
@@ -557,8 +564,7 @@ async function refreshWeekBody() {
   // per-column status icon (mirrors the Day view's week strip).
   const entryDates = new Set(entries.map((e) => e.date));
   const locks = await weekLockIndex();
-  const locked = locks.ids;
-  for (const entry of entries) if (entry.imported?.origin.invoiced) locked.add(entry.id);
+  const locked = withImportedLocks(locks.ids, entries);
   // Columns whose day carries invoiced time wear the lock (permanent freeze).
   const invoicedDates = new Set(
     entries
