@@ -428,6 +428,15 @@ impl EmailSender for SmtpEmailSender {
         if self.config.port == 465 || self.config.port == 587 {
             return self.send_encrypted(msg, self.config.port == 465);
         }
+        // #560: a nonstandard port is the documented trusted-local-relay
+        // plaintext mode. It must not also send the vault credentials: AUTH
+        // LOGIN over a cleartext socket leaks the password. Unauthenticated
+        // plaintext relays remain supported.
+        if self.config.username.is_some() && self.config.password.is_some() {
+            return Err(EmailError::Transport(
+                "SMTP authentication requires TLS; use port 465 (implicit TLS) or 587 (STARTTLS)".into(),
+            ));
+        }
         let stream = std::net::TcpStream::connect((self.config.host.as_str(), self.config.port))
             .map_err(|e| EmailError::Transport(e.to_string()))?;
         stream
@@ -867,6 +876,32 @@ pub fn due_for_reminder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plaintext_smtp_refuses_credentials_without_connecting() {
+        let sender = SmtpEmailSender::new(SmtpConfig {
+            host: "127.0.0.1".into(),
+            port: 25,
+            from: "noreply@tatutime.test".into(),
+            username: Some("relay-user".into()),
+            password: Some("relay-secret".into()),
+        });
+        let err = sender
+            .send(&EmailMessage {
+                to: vec!["client@example.test".into()],
+                subject: "s".into(),
+                text: "t".into(),
+                html: None,
+                attachments: vec![],
+                from_name: None,
+                reply_to: None,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(&err, EmailError::Transport(message) if message.contains("requires TLS")),
+            "a plaintext AUTH attempt must be refused before connecting, got {err:?}"
+        );
+    }
 
     #[test]
     fn month_end_reminder_names_the_month_and_links_the_invoices() {
