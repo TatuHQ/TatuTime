@@ -204,7 +204,7 @@ export function showDialog({ title, message, input = null, value = '', okLabel =
     // #573: the shared dialog has one resolver. A second open must settle the
     // first as cancel instead of overwriting it and leaving the earlier
     // `await` pending forever.
-    if (dlg.__resolve) dlgSettle('cancel');
+    if (dlg.__resolve) dlgSettle('cancel'); // dlgSettle clears __resolve before resolving
     $('dlg-title').textContent = title;
     $('dlg-message').textContent = message;
     const wrap = $('dlg-input-wrap');
