@@ -68,17 +68,33 @@ impl Job for ReminderJob {
         24 * 3600 // daily
     }
     fn run(&self, now: Timestamp) {
-        let Ok(users) = self.store.list_users() else {
-            return;
+        let users = match self.store.list_users() {
+            Ok(users) => users,
+            Err(err) => {
+                tracing::error!(error = %err, "reminders: failed to list users");
+                return;
+            }
         };
         let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
         let week_start = monday_of(today);
         let week_end = week_start + (6).days();
-        let week_entries = self
-            .store
-            .list_range(week_start, week_end)
-            .unwrap_or_default();
-        let submissions = self.store.list_submissions().unwrap_or_default();
+        // #562: a failed read is not "nobody logged time". Skipping the tick
+        // keeps the false "No time logged today" notification from every
+        // active user; the next interval retries.
+        let week_entries = match self.store.list_range(week_start, week_end) {
+            Ok(entries) => entries,
+            Err(err) => {
+                tracing::error!(error = %err, "reminders: failed to read the week's entries");
+                return;
+            }
+        };
+        let submissions = match self.store.list_submissions() {
+            Ok(submissions) => submissions,
+            Err(err) => {
+                tracing::error!(error = %err, "reminders: failed to list submissions");
+                return;
+            }
+        };
         for u in users.iter().filter(|u| u.active) {
             let has_today = week_entries
                 .iter()
