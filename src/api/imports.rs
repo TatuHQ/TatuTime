@@ -160,31 +160,41 @@ pub async fn upload_import_source(
     if current.state == ImportBatchState::Committed {
         return Err(ApiError::conflict("a committed import batch is immutable"));
     }
-    match kind {
-        ImportKind::Time => {
-            crate::harvest::parse(crate::harvest::ReportKind::Time, &body).map_err(|issues| {
-                ApiError::validation(vec![FieldError::new(
-                    "file",
-                    format!("time CSV cannot be parsed: {} issue(s)", issues.len()),
-                )])
-            })?;
+    // #563: CSV parsing and ZIP inspection are CPU-bound (decompression can
+    // dominate a bounded upload). Keep them off the async workers; the body is
+    // bounded before this point, and Bytes is cheap to clone.
+    let parse_body = body.clone();
+    blocking("import source parse", move || {
+        match kind {
+            ImportKind::Time => {
+                crate::harvest::parse(crate::harvest::ReportKind::Time, &parse_body).map_err(
+                    |issues| {
+                        ApiError::validation(vec![FieldError::new(
+                            "file",
+                            format!("time CSV cannot be parsed: {} issue(s)", issues.len()),
+                        )])
+                    },
+                )?;
+            }
+            ImportKind::Expenses => {
+                crate::harvest::parse(crate::harvest::ReportKind::Expense, &parse_body).map_err(
+                    |issues| {
+                        ApiError::validation(vec![FieldError::new(
+                            "file",
+                            format!("expense CSV cannot be parsed: {} issue(s)", issues.len()),
+                        )])
+                    },
+                )?;
+            }
+            ImportKind::Invoices => {
+                crate::harvest_invoices::inspect_invoice_zip(&parse_body).map_err(|error| {
+                    ApiError::validation(vec![FieldError::new("file", error.message)])
+                })?;
+            }
         }
-        ImportKind::Expenses => {
-            crate::harvest::parse(crate::harvest::ReportKind::Expense, &body).map_err(
-                |issues| {
-                    ApiError::validation(vec![FieldError::new(
-                        "file",
-                        format!("expense CSV cannot be parsed: {} issue(s)", issues.len()),
-                    )])
-                },
-            )?;
-        }
-        ImportKind::Invoices => {
-            crate::harvest_invoices::inspect_invoice_zip(&body).map_err(|error| {
-                ApiError::validation(vec![FieldError::new("file", error.message)])
-            })?;
-        }
-    }
+        Ok(())
+    })
+    .await?;
     let first = !current.files.contains(kind);
     let name = match kind {
         ImportKind::Time => "time.csv",
