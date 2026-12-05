@@ -44,12 +44,19 @@ impl AuditLog {
             Err(p) => p.into_inner(),
         };
         self.rotate_if_oversized();
-        if let Ok(mut f) = OpenOptions::new()
+        match OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
         {
-            let _ = writeln!(f, "{line}");
+            Ok(mut f) => {
+                if let Err(e) = writeln!(f, "{line}") {
+                    tracing::error!(error = %e, path = %self.path.display(), "audit log write failed");
+                }
+            }
+            Err(e) => {
+                tracing::error!(error = %e, path = %self.path.display(), "audit log open failed");
+            }
         }
     }
 
@@ -60,8 +67,9 @@ impl AuditLog {
         let oversized = std::fs::metadata(&self.path)
             .map(|m| m.len() > MAX_LOG_BYTES)
             .unwrap_or(false);
-        if oversized {
-            let _ = std::fs::rename(&self.path, self.path.with_extension("log.1"));
+        if oversized && let Err(e) = std::fs::rename(&self.path, self.path.with_extension("log.1"))
+        {
+            tracing::error!(error = %e, path = %self.path.display(), "audit log rotation failed");
         }
     }
 
