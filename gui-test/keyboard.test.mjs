@@ -391,6 +391,10 @@ test('a second shared dialog settles the pending one as cancel (#573)', async ()
     assert.equal(firstSeen, 'cancel', 'the displaced caller continuation sees cancel, not a hang');
     assert.equal(document.getElementById('dlg-title').textContent, 'Second',
         'the newest dialog owns the shared element');
+    // Let the displaced continuation and any queued focus work run before
+    // checking focus. The focus-return wrapper is synchronous, so this is a
+    // guard against a future queued restore rather than a current delay.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.equal(document.activeElement.id, 'dlg-ok',
         'the newest dialog keeps focus after the displaced continuation runs');
     escape(dom, dlg);
