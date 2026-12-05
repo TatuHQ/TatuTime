@@ -330,6 +330,49 @@ refreshInvoices = async () => {};
   dom.window.close();
 });
 
+test('a failed /submissions read does not cache an empty lock index (#574)', async () => {
+  const { dom, context } = makeDom();
+  context.api.get = async (path) => {
+    if (path === '/submissions') {
+      const err = new Error('store unavailable');
+      err.status = 503;
+      throw err;
+    }
+    if (path === '/invoices') return { invoices: [] };
+    return {};
+  };
+  await assert.rejects(() => context.weekLockIndex(), /store unavailable/);
+  assert.equal(context.peekLockCache().ids, null,
+    'a failed required read must not cache an empty lock set');
+  dom.window.close();
+});
+
+test('a failed /submissions read keeps the last good lock cache (#574)', async () => {
+  const { dom, context } = makeDom();
+  let fail = false;
+  context.api.get = async (path) => {
+    if (path === '/submissions') {
+      if (fail) {
+        const err = new Error('store unavailable');
+        err.status = 503;
+        throw err;
+      }
+      return { submissions: [{ state: 'submitted', entry_ids: ['e1'] }] };
+    }
+    if (path === '/invoices') return { invoices: [] };
+    return {};
+  };
+  const warm = await context.weekLockIndex();
+  assert.ok(warm.ids.has('e1'), 'the warm cache holds the submitted entry');
+  const cached = context.peekLockCache();
+  cached.at = 0; // expire the 5s TTL so the next call performs the reads
+  fail = true;
+  await assert.rejects(() => context.weekLockIndex(), /store unavailable/);
+  assert.equal(context.peekLockCache(), cached, 'the warm cache object is not replaced');
+  assert.ok(context.peekLockCache().ids.has('e1'), 'the last good locks survive the failure');
+  dom.window.close();
+});
+
 test('every issued invoice locks its entries — invoiced is permanent (#217)', async () => {
   // The GUI's optimistic lock preview must agree with InvoiceLock: ANY
   // non-draft invoice freezes its lines forever (settling no longer
