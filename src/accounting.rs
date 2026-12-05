@@ -449,6 +449,23 @@ pub fn record_sync(
     outcome.ok_or_else(|| crate::store::StoreError::Io("sync record closure invariant".into()))
 }
 
+/// #565: a push and its ledger record are one operation. If the record cannot
+/// be written, stop the retry batch instead of letting a stale `Failed` record
+/// cause another provider push.
+fn record_sync_or_halt(store: &Store, attempt: SyncAttempt<'_>, action: &str) -> bool {
+    match record_sync(store, attempt) {
+        Ok(_) => false,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                action,
+                "sync ledger write failed; halting the retry batch"
+            );
+            true
+        }
+    }
+}
+
 pub fn list_records(store: &Store) -> Result<Vec<SyncRecord>, crate::store::StoreError> {
     Ok(store
         .read_json_rel::<Vec<SyncRecord>>("sync/accounting.json")?
@@ -552,7 +569,7 @@ impl crate::scheduler::Job for AccountingRetryJob {
                     &key,
                 ) {
                     Ok(remote) => {
-                        let _ = record_sync(
+                        if record_sync_or_halt(
                             &self.store,
                             SyncAttempt {
                                 provider: &rec.provider,
@@ -564,10 +581,13 @@ impl crate::scheduler::Job for AccountingRetryJob {
                                 now,
                                 detail: rec.detail.clone(),
                             },
-                        );
+                            "payment push succeeded",
+                        ) {
+                            return;
+                        }
                     }
                     Err(e) => {
-                        let _ = record_sync(
+                        if record_sync_or_halt(
                             &self.store,
                             SyncAttempt {
                                 provider: &rec.provider,
@@ -579,7 +599,10 @@ impl crate::scheduler::Job for AccountingRetryJob {
                                 now,
                                 detail: rec.detail.clone(),
                             },
-                        );
+                            "payment push failed",
+                        ) {
+                            return;
+                        }
                     }
                 }
                 continue;
@@ -592,7 +615,7 @@ impl crate::scheduler::Job for AccountingRetryJob {
                 &key,
             ) {
                 Ok(remote) => {
-                    let _ = record_sync(
+                    if record_sync_or_halt(
                         &self.store,
                         SyncAttempt {
                             provider: &rec.provider,
@@ -604,10 +627,13 @@ impl crate::scheduler::Job for AccountingRetryJob {
                             now,
                             detail: String::new(),
                         },
-                    );
+                        "invoice push succeeded",
+                    ) {
+                        return;
+                    }
                 }
                 Err(e) => {
-                    let _ = record_sync(
+                    if record_sync_or_halt(
                         &self.store,
                         SyncAttempt {
                             provider: &rec.provider,
@@ -619,7 +645,10 @@ impl crate::scheduler::Job for AccountingRetryJob {
                             now,
                             detail: String::new(),
                         },
-                    );
+                        "invoice push failed",
+                    ) {
+                        return;
+                    }
                 }
             }
         }
