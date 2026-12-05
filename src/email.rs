@@ -445,6 +445,9 @@ struct SmtpConn {
 }
 
 impl SmtpConn {
+    /// An SMTP reply is a short status line; anything this large is not one.
+    const MAX_REPLY_BYTES: usize = 64 * 1024;
+
     /// Reads SMTP replies until the final `NNN ` line; returns its code.
     fn read_reply(&mut self) -> Result<u16, EmailError> {
         use std::io::Read;
@@ -459,6 +462,9 @@ impl SmtpConn {
                 return Err(EmailError::Transport("connection closed".into()));
             }
             buf.push(byte[0]);
+            if buf.len() > Self::MAX_REPLY_BYTES {
+                return Err(EmailError::Transport("SMTP reply too large".into()));
+            }
             // A reply is done at a CRLF that closes a line starting "NNN ".
             if buf.len() >= 5 && buf.ends_with(b"\r\n") {
                 let lines: Vec<&[u8]> = buf
@@ -801,6 +807,34 @@ pub fn due_for_reminder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_reply_is_refused() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_write_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            // No line ever starts with "NNN ", so only the cap can end the read.
+            let chunk = vec![b'x'; 1024];
+            for _ in 0..(SmtpConn::MAX_REPLY_BYTES / 1024 + 4) {
+                if stream.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut conn = SmtpConn { stream };
+        assert!(matches!(conn.read_reply(), Err(EmailError::Transport(_))));
+        server.join().ok();
+    }
+
     #[test]
     fn address_validation() {
         assert!(valid_address("a@b.co"));
