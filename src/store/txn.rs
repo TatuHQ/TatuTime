@@ -10,6 +10,13 @@ use crate::time::*;
 /// cap as the public download helper. A bare `fs::read` here could OOM the
 /// process on a corrupt/oversized archive while issuing or revising.
 fn read_capped_pdf(path: &std::path::Path) -> Result<Vec<u8>, StoreError> {
+    // Check the size before allocating, then again after the read to close the
+    // grow-between-stat-and-read race. `fs::read` alone would buffer an
+    // oversized file before the cap could be applied.
+    let metadata = std::fs::metadata(path)?;
+    if metadata.len() > super::MAX_PDF_BYTES {
+        return Err(StoreError::Io("archived PDF exceeds the size cap".into()));
+    }
     let bytes = std::fs::read(path)?;
     if bytes.len() as u64 > super::MAX_PDF_BYTES {
         return Err(StoreError::Io("archived PDF exceeds the size cap".into()));
