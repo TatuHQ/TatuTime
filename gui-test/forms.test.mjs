@@ -36,6 +36,7 @@ const ERROR_IDS = [
     'item-error', 'wz-error', 'customer-error', 'project-error', 'task-error',
     'week-row-error', 'aw-error', 'send-email-error', 'send-email-notice',
     'email-error', 'email-test-error', 'backup-error', 'backup-run-error',
+    'reminders-error',
 ];
 
 function shell() {
@@ -72,14 +73,14 @@ test('the shell ships the official form vocabulary and no bespoke class (#232 ph
     // status row, the accountant-email row, the email dialog's receipt row and
     // the three Settings → Backup rows (enable, cadence, time), plus the three
     // flat payment-detail rows (bank address, account type, routing number).
-    assert.equal(groups.length, 182, 'every field wrapper is a p-form__group');
-    assert.equal(document.querySelectorAll('.p-form__label').length, 174, 'one official label per field row');
-    assert.equal(document.querySelectorAll('.p-form__control').length, 174, 'one official control per field row');
+    assert.equal(groups.length, 184, 'every field wrapper is a p-form__group');
+    assert.equal(document.querySelectorAll('.p-form__label').length, 176, 'one official label per field row');
+    assert.equal(document.querySelectorAll('.p-form__control').length, 176, 'one official control per field row');
     // The previous 70 plus the backup schedule intro, time-zone line, schedule
     // status, "Back up now" intro and result, the stored-backups intro and the
     // restore instructions.
     // +2 from the Reports view: the chart's rate/context note and the empty state.
-    assert.equal(document.querySelectorAll('.p-form-help-text').length, 79, 'the hints became p-form-help-text');
+    assert.equal(document.querySelectorAll('.p-form-help-text').length, 80, 'the hints became p-form-help-text');
     assert.equal(document.querySelectorAll('.p-form-validation__message').length, ERROR_IDS.length,
         'every error message is the official validation message');
     assert.equal(document.querySelectorAll('.p-form-validation.is-error').length, ERROR_IDS.length,
@@ -123,10 +124,9 @@ test('every p-form__group pairs its label with its own control (#232 phase 2b)',
         assert.ok(label.textContent.trim().length > 0, `${control.id} keeps an accessible name`);
         paired += 1;
     }
-    // 174: the previous 171 plus the three flat payment-detail rows (bank
-    // address, account type, routing number), each with its own label/control
-    // pair.
-    assert.equal(paired, 174, 'all 174 label/control pairs were verified');
+    // 176: the previous 174 plus the account Reminders dialog's two selects,
+    // each with its own label/control pair.
+    assert.equal(paired, 176, 'all 176 label/control pairs were verified');
     assert.equal(composed.length, 8, 'eight composed rows have no label of their own');
     assert.equal(composed.filter((row) => row.tag === 'FIELDSET').length, 7, 'seven grouped fieldsets');
     assert.equal(composed.filter((row) => row.tag === 'DIV').length, 1, 'the Contacts row');
@@ -296,12 +296,12 @@ test('decoration is attribute-only and every rendered button states what it need
     for (const b of icons) vocab[b.dataset.icon] = (vocab[b.dataset.icon] || 0) + 1;
     // The newest plus is Settings → Expense categories' heading action.
     assert.deepEqual(vocab, { plus: 15, copy: 2, play: 2, stop: 1, history: 1, file: 1 }, 'the shell icon vocabulary is pinned');
-    // 39: the previous 37 plus Settings → Backup's Save and Back up now.
+    // 43: the previous 42 plus the account Reminders dialog's Save.
     // The count is pinned so a new positive action updates this guard on
     // purpose: `+ Manual Invoice` is the secondary action and deliberately
     // carries no data-positive, and each dialog's `Cancel`/`Close` is a plain
     // secondary button, so neither adds to it.
-    assert.equal(document.querySelectorAll('button[data-positive]').length, 42,
+    assert.equal(document.querySelectorAll('button[data-positive]').length, 43,
         'every positive shell button states data-positive');
 
     // The deleted label-mutation leaves no trace: no rendered label keeps a "+".

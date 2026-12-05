@@ -30,6 +30,7 @@ mod index;
 mod invoices;
 mod io;
 mod lock;
+mod reminder_prefs;
 mod timer;
 mod txn;
 mod users;

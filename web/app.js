@@ -31,6 +31,7 @@ import './js/receipt.js';
 import './js/expenses.js';
 import './js/fx.js';
 import './js/settings.js';
+import './js/reminders.js';
 import './js/timer.js';
 import './js/notifications.js';
 import './js/boot.js';

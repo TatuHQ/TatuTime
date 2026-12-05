@@ -176,6 +176,7 @@
       </nav>
       <div id="account" class="account" hidden>
         <span id="who" class="who"></span>
+        <button type="button" id="reminders-open" class="link">Reminders</button>
         <button type="button" id="logout" class="link">Sign out</button>
       </div>
     </aside>
@@ -2705,6 +2706,42 @@
       </form>
     </div>
   </dialog>
+                <dialog id="reminders-dialog" class="p-modal" aria-modal="true"
+                  aria-labelledby="reminders-title">
+                  <div class="p-modal__dialog">
+                    <header class="p-modal__header">
+                      <h2 class="p-modal__title" id="reminders-title">Timesheet reminders</h2>
+                    </header>
+                    <form id="reminders-form">
+                      <div class="p-form__group"><label class="p-form__label" for="reminders-mode">Email
+                          me</label><select class="p-form__control" id="reminders-mode">
+                          <option value="off">Never</option>
+                          <option value="daily">Every working day (Mon-Fri)</option>
+                          <option value="weekly">Once a week</option>
+                        </select></div>
+                      <div class="p-form__group" id="reminders-weekday-group"><label class="p-form__label"
+                          for="reminders-weekday">Day</label><select class="p-form__control"
+                          id="reminders-weekday">
+                          <option value="monday">Monday</option>
+                          <option value="tuesday">Tuesday</option>
+                          <option value="wednesday">Wednesday</option>
+                          <option value="thursday">Thursday</option>
+                          <option value="friday">Friday</option>
+                          <option value="saturday">Saturday</option>
+                          <option value="sunday">Sunday</option>
+                        </select></div>
+                      <p class="p-form-help-text">Reminders are sent on the chosen days when you haven't
+                        tracked time.</p>
+                      <div class="p-form-validation is-error">
+                        <p class="p-form-validation__message" id="reminders-error" role="alert" hidden></p>
+                      </div>
+                      <footer class="buttons p-modal__footer"><button data-positive="1" type="submit"
+                          class="p-button--positive">Save</button><button type="button" id="reminders-cancel"
+                          class="p-button">Cancel</button></footer>
+                    </form>
+                  </div>
+                </dialog>
+
 </body>
 
 </html>

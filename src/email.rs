@@ -791,6 +791,58 @@ pub fn render_reminder_email(
     s
 }
 
+/// The timesheet-completion reminder (#552). `name` is the recipient's first
+/// name; `mode` picks "today" vs "this week" and the schedule sentence;
+/// `hour` is the server-local send hour (16 -> 4:00pm). Links are absolute and
+/// built by the caller from the configured `public_url`.
+pub fn render_timesheet_reminder(
+    name: &str,
+    mode: crate::domain::ReminderMode,
+    weekday: Option<crate::domain::ReminderWeekday>,
+    hour: i64,
+    org: &str,
+    track_url: &str,
+    update_url: &str,
+) -> String {
+    use crate::domain::{ReminderMode, ReminderWeekday};
+
+    const DAILY_SCHEDULE: &str = "Mondays, Tuesdays, Wednesdays, Thursdays, and Fridays";
+
+    let sentence = match mode {
+        ReminderMode::Off | ReminderMode::Daily => {
+            "This is your reminder that you haven't tracked time today."
+        }
+        ReminderMode::Weekly => "This is your reminder that you haven't tracked time this week.",
+    };
+
+    let schedule = match mode {
+        ReminderMode::Weekly => match weekday {
+            Some(ReminderWeekday::Monday) => "Mondays",
+            Some(ReminderWeekday::Tuesday) => "Tuesdays",
+            Some(ReminderWeekday::Wednesday) => "Wednesdays",
+            Some(ReminderWeekday::Thursday) => "Thursdays",
+            Some(ReminderWeekday::Friday) => "Fridays",
+            Some(ReminderWeekday::Saturday) => "Saturdays",
+            Some(ReminderWeekday::Sunday) => "Sundays",
+            None => DAILY_SCHEDULE,
+        },
+        ReminderMode::Off | ReminderMode::Daily => DAILY_SCHEDULE,
+    };
+
+    let hour_text = twelve_hour(hour);
+
+    format!(
+        "{name},\n\nIt's time to track time.\n\n{sentence}\n\nTrack time: {track_url}\n\n{org} will remind you when you haven't tracked time by {hour_text} on {schedule}. Update: {update_url}\n"
+    )
+}
+
+fn twelve_hour(hour: i64) -> String {
+    let h = hour.rem_euclid(24);
+    let (suffix, h12) = if h < 12 { ("am", h) } else { ("pm", h - 12) };
+    let h12 = if h12 == 0 { 12 } else { h12 };
+    format!("{h12}:00{suffix}")
+}
+
 /// Should an overdue invoice get a reminder now, given a cadence in days since
 /// the last reminder? Pure so the schedule is testable with a `FixedClock`.
 pub fn due_for_reminder(
@@ -807,6 +859,54 @@ pub fn due_for_reminder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timesheet_reminder_daily_copy_is_exact_and_links_are_absolute() {
+        use crate::domain::ReminderMode;
+        let text = render_timesheet_reminder(
+            "Emanuele",
+            ReminderMode::Daily,
+            None,
+            16,
+            "TatuTime",
+            "https://time.example.test/timesheets/day",
+            "https://time.example.test/timesheets/week#reminders",
+        );
+        assert!(text.starts_with("Emanuele,\n\nIt's time to track time.\n"));
+        assert!(text.contains("you haven't tracked time today."));
+        assert!(text.contains("Track time: https://time.example.test/timesheets/day"));
+        assert!(text.contains(
+            "TatuTime will remind you when you haven't tracked time by 4:00pm on Mondays, Tuesdays, Wednesdays, Thursdays, and Fridays."
+        ));
+        assert!(text.contains("Update: https://time.example.test/timesheets/week#reminders"));
+        assert!(text.ends_with('\n'));
+    }
+
+    #[test]
+    fn timesheet_reminder_weekly_copy_uses_the_chosen_day_and_week() {
+        use crate::domain::{ReminderMode, ReminderWeekday};
+        let text = render_timesheet_reminder(
+            "Emanuele",
+            ReminderMode::Weekly,
+            Some(ReminderWeekday::Friday),
+            9,
+            "Acme Ltd",
+            "https://time.example.test/timesheets/week",
+            "https://time.example.test/timesheets/week#reminders",
+        );
+        assert!(text.contains("you haven't tracked time this week."));
+        assert!(text.contains("by 9:00am on Fridays."));
+        assert!(text.contains("Acme Ltd will remind you"));
+    }
+
+    #[test]
+    fn twelve_hour_formats_noon_and_midnight() {
+        assert_eq!(twelve_hour(0), "12:00am");
+        assert_eq!(twelve_hour(9), "9:00am");
+        assert_eq!(twelve_hour(12), "12:00pm");
+        assert_eq!(twelve_hour(16), "4:00pm");
+        assert_eq!(twelve_hour(23), "11:00pm");
+    }
 
     #[test]
     fn an_oversized_reply_is_refused() {

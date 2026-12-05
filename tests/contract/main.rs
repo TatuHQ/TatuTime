@@ -20,6 +20,7 @@ mod locking;
 mod misc;
 mod payments;
 mod rbac;
+mod reminders;
 mod retainers;
 mod scheduler;
 mod sso;

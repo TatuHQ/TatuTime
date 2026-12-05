@@ -56,6 +56,7 @@ IDs are stable: quote them in issues and pull requests (`D7`, `D21`).
 | **D24** | Security headers (CSP, HSTS policy, frame/type/referrer) come from the router. `X-Forwarded-Host` is never trusted; the proxy must forward `Host`. | [security](security.md#response-headers) | header tests |
 | **D25** | Reads are never blocked. A write to a frozen record is refused; if the lock state cannot be verified, refuse fail-closed with `503 lock_unavailable`. The check runs **inside** the write transaction. Providers: invoice, submission, claim, import. | [security](security.md#record-locks-and-invoice-permanence) | `src/lock.rs`, transaction tests |
 | **D26** | Outbound email validates headers (control characters rejected), sets timeouts and caps sizes. There is no hosted payment provider — do not reintroduce one. | [invoicing-and-expenses](invoicing-and-expenses.md#pdfs-email-and-reminders) | email tests |
+| **D33** | Bulk reminder email is opt-in and deduplicated: timesheet reminders are per-user and default off, invoice reminders are operator-enabled, and a run sends at most one message per recipient. Links are built from `public_url`; without it the link-bearing reminders are skipped. | [reminders](reminders.md) | job + contract tests |
 
 ## 5. Frontend
 
@@ -113,6 +114,7 @@ editing a handler.
 | Data layout, money/time, invoice permanence, archival | [storage-and-retention](storage-and-retention.md) |
 | Mounts, tiers, errors, pagination, range queries | [api](api.md) |
 | Invoice lifecycle, expenses, claims, retainers, sync | [invoicing-and-expenses](invoicing-and-expenses.md) |
+| Timesheet and invoice reminders, schedules, links | [reminders](reminders.md) |
 | Store access in async code | [store-access](store-access.md) |
 | Tests and CI gates | [testing](testing.md) |
 | Why the filesystem, entity ownership, seams | [ADR-001](architecture/adr-001-filesystem-and-seams.md) |

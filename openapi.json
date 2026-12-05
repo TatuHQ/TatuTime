@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "TatuTime API",
-    "version": "0.2.40",
+    "version": "0.2.41",
     "license": {
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"
@@ -87,6 +87,10 @@
     {
       "name": "imports",
       "description": "Admin-only import harvest (#401): staged files, review edits, row preview and the commit that writes time, expenses and invoices under a write-ahead journal."
+    },
+    {
+      "name": "preferences",
+      "description": "Per-user preferences that apply to the signed-in account."
     }
   ],
   "components": {
@@ -3913,6 +3917,81 @@
           }
         },
         "additionalProperties": false
+      },
+      "ReminderPrefs": {
+        "type": "object",
+        "required": [
+          "mode",
+          "weekday"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "daily",
+              "weekly"
+            ],
+            "description": "Reminder cadence."
+          },
+          "weekday": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "monday",
+                  "tuesday",
+                  "wednesday",
+                  "thursday",
+                  "friday",
+                  "saturday",
+                  "sunday"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for weekly; null otherwise."
+          }
+        }
+      },
+      "ReminderPrefsInput": {
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "daily",
+              "weekly"
+            ]
+          },
+          "weekday": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "monday",
+                  "tuesday",
+                  "wednesday",
+                  "thursday",
+                  "friday",
+                  "saturday",
+                  "sunday"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       }
     },
     "responses": {
@@ -11888,6 +11967,75 @@
             "$ref": "#/components/responses/InternalError"
           }
         }
+      }
+    },
+    "/api/me/reminders": {
+      "get": {
+        "operationId": "getReminders",
+        "tags": [
+          "preferences"
+        ],
+        "summary": "The caller's timesheet reminder schedule",
+        "description": "The signed-in user's timesheet email reminder schedule. Defaults to off when the user has never chosen one.",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "200": {
+            "description": "The current schedule; weekday is null unless mode is weekly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderPrefs"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "putReminders",
+        "tags": [
+          "preferences"
+        ],
+        "summary": "Set the caller's timesheet reminder schedule",
+        "description": "Set the signed-in user's timesheet email reminder schedule. Weekly requires a weekday; off and daily clear it.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderPrefsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "200": {
+            "description": "The stored schedule.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReminderPrefs"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationFailed"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CsrfProtection"
+          }
+        ]
       }
     }
   }

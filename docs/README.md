@@ -50,6 +50,11 @@ guide that matches what you are trying to do.
 - [Harvest import status](harvest-import.md) — CSV/ZIP intake, protected
   financial history and remaining import workflow milestones.
 
+## Notifications
+
+- [Reminders](reminders.md) — per-user timesheet reminders, overdue-invoice
+  reminders, the schedule and link settings, and the opt-in switches.
+
 ## Testing
 
 - [Testing](testing.md) — unit, contract, GUI and browser suites, plus CI gates.

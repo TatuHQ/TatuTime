@@ -199,6 +199,9 @@ impl Store {
             ));
         }
         self.remove_doc_locked::<User>(&id.to_string())?;
+        if let Err(e) = self.delete_reminder_prefs_locked(id) {
+            tracing::warn!(error = %e, user_id = %id, "could not remove reminder preferences");
+        }
         self.unindex_user_locked(&id.to_string())
     }
 

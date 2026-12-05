@@ -90,6 +90,24 @@ pub const KEYS: &[KeyDef] = &[
         description: "Email customers about overdue invoices (opt-in; off by default)",
     },
     KeyDef {
+        name: "public_url",
+        writable: true,
+        env: "TATU_PUBLIC_URL",
+        kind: Kind::OptionalStr,
+        description: "External base URL used to build links in reminder emails (e.g. https://time.example.com)",
+    },
+    KeyDef {
+        name: "reminder_hour",
+        writable: true,
+        env: "TATU_REMINDER_HOUR",
+        kind: Kind::Int {
+            min: 0,
+            max: 23,
+            default: 16,
+        },
+        description: "Server-local hour (0-23) at which reminder emails are sent",
+    },
+    KeyDef {
         name: "org_name",
         writable: true,
         env: "TATU_ORG_NAME",

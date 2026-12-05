@@ -43,6 +43,7 @@ pub mod imports;
 pub mod invoicing;
 pub mod pagination;
 pub mod people;
+pub mod reminders;
 pub mod retainers;
 pub mod timer_calendar;
 pub mod vault_config;
@@ -836,6 +837,7 @@ pub use self::people::{
     list_projects, list_tasks, list_users, update_customer, update_project, update_task,
     update_user,
 };
+pub use self::reminders::{get_reminders, put_reminders};
 pub use self::retainers::{
     RetainerCreate, RetainerTxInput, close_retainer, create_retainer, credit_retainer,
     draw_retainer, get_retainer, list_retainers,

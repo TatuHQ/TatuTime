@@ -17,6 +17,7 @@ mod notification;
 mod primitives;
 mod project;
 mod recurring;
+mod reminder;
 
 pub use self::catalog::*;
 pub use self::claim::*;
@@ -31,3 +32,4 @@ pub use self::notification::*;
 pub use self::primitives::*;
 pub use self::project::*;
 pub use self::recurring::*;
+pub use self::reminder::*;
