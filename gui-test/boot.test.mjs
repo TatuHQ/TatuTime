@@ -25,7 +25,7 @@ renderPdfDocument = async (host) => { host.textContent = 'Rendered invoice'; ret
 ${prelude}
 window.bootTest = {
   dashRenderOverview, refreshInvoices, refreshCustomerPickers,
-  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip, refreshCategories, fetchRate,
+  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip, refreshCategories, fetchRate, openProjectsFor, openTasksFor,
   refreshWeek, openWeekRowForm, saveWeekRow, fillProjectSelect, refreshTimeCal, calState,
   openInvoicePreview, closeInvoicePreview, showDeliveryRecord, formatTimelineStamp, startPdfWorker, pdfDeadline,
   // #349 journeys: the invoice action row, the year stepper and the manual
@@ -138,6 +138,21 @@ test('FX 503 fx_unavailable stays silent while other failures announce (#580)', 
   assert.equal(await context.fetchRate('EUR', 'XXX'), null);
   assert.equal(document.getElementById('live-region').textContent, before,
     'an unsupported pair must not announce');
+  dom.window.close();
+});
+
+test('hierarchy jumps return false and announce when the load fails (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  context.api.get = async (path) => {
+    if (path === '/customers' || path.startsWith('/customers/')) {
+      throw new Error('store unavailable');
+    }
+    return {};
+  };
+  assert.equal(await context.openProjectsFor('c1'), false);
+  assert.match(document.getElementById('live-region').textContent, /Projects could not refresh/);
+  assert.equal(await context.openTasksFor('c1', 'P1'), false);
+  assert.match(document.getElementById('live-region').textContent, /Tasks could not refresh/);
   dom.window.close();
 });
 

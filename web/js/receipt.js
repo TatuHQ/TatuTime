@@ -145,6 +145,7 @@ export function previewReceipt(x) {
     $('receipt-dialog').showModal();
     $('receipt-close').focus();
   } catch (err) {
+    releasePreviewUrl();
     previewRecord = null;
     host.textContent = '';
     announce(`Receipt preview could not be shown (${err?.message || String(err)}).`);
