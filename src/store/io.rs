@@ -100,11 +100,17 @@ impl Store {
     /// concurrent creates cannot both slip past it.
     pub(crate) fn put_doc<T: Entity>(&self, value: &T) -> Result<(), StoreError> {
         let _guard = self.write_lock()?;
-        let path = self.doc_path::<T>(&value.id());
-        if !path.exists() {
-            self.ensure_capacity::<T>()?;
-        }
+        self.ensure_capacity_for_new::<T>(&value.id())?;
         self.write_doc_locked(value)
+    }
+
+    /// Capacity check shared by `put_doc` and the unique-category create path:
+    /// only a genuinely new document consumes a slot.
+    pub(crate) fn ensure_capacity_for_new<T: Entity>(&self, id: &str) -> Result<(), StoreError> {
+        if !self.doc_path::<T>(id).exists() {
+            self.ensure_capacity_for::<T>(1)?;
+        }
+        Ok(())
     }
 
     /// The one write path for a document that lives in a lock-source

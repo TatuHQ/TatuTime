@@ -72,10 +72,7 @@ impl Store {
                 existing.name
             )));
         }
-        let path = self.doc_path::<Category>(&category.id.to_string());
-        if !path.exists() {
-            self.ensure_capacity_for::<Category>(1)?;
-        }
+        self.ensure_capacity_for_new::<Category>(&category.id.to_string())?;
         self.write_doc_locked(category)
     }
 
@@ -206,6 +203,37 @@ mod tests {
             default_billable: false,
             active: true,
         }
+    }
+
+    #[test]
+    fn concurrent_same_name_creates_have_exactly_one_winner() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("data")).unwrap());
+        let barrier = Arc::new(Barrier::new(6));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                store.put_category_unique(&category("Same"))
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "exactly one concurrent create may win"
+        );
+        for result in results.iter().filter(|r| r.is_err()) {
+            assert!(
+                matches!(result, Err(StoreError::AlreadyExists(_))),
+                "losers must be AlreadyExists, got {result:?}"
+            );
+        }
+        assert_eq!(store.list_categories().unwrap().len(), 1);
     }
 
     #[test]
