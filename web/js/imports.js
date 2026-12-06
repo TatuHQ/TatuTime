@@ -152,25 +152,27 @@ async function loadOptions(force = false) {
             api.get('/categories', { signal }),
         ]);
         // Customer fan-out is parallel too: a slow batch open must not serialize
-        // one request per customer/project (#579).
+        // one request per customer/project (#579). Promise.all preserves the
+        // source order, so the mapping dropdowns keep their deterministic rows.
         const byCustomer = await Promise.all((customers.customers || []).map(async (customer) => {
             const list = await api.get(`/customers/${seg(customer.id)}/projects`, { signal });
-            const projects = [];
-            const tasks = [];
-            const byProject = await Promise.all((list.projects || []).map(async (project) => {
-                projects.push({ ...project, customer_id: customer.id, customer_name: customer.name });
+            const rows = await Promise.all((list.projects || []).map(async (project) => {
                 const taskList = await api.get(
                     `/customers/${seg(customer.id)}/projects/${seg(project.code)}/tasks`,
                     { signal },
                 );
-                for (const task of taskList.tasks || []) {
-                    tasks.push({
+                return {
+                    project: { ...project, customer_id: customer.id, customer_name: customer.name },
+                    tasks: (taskList.tasks || []).map((task) => ({
                         ...task, customer_id: customer.id, customer_name: customer.name,
                         project_code: project.code, project_name: project.name,
-                    });
-                }
+                    })),
+                };
             }));
-            return { projects, tasks, byProject };
+            return {
+                projects: rows.map((row) => row.project),
+                tasks: rows.flatMap((row) => row.tasks),
+            };
         }));
         if (signal.aborted) return;
         options = {

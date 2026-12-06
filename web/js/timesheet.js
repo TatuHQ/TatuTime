@@ -798,8 +798,8 @@ export async function commitCell(input) {
       for (const id of ids) await api.del(`/entries/${seg(id)}`);
       announce(`Deleted ${label}.`);
     } else if (ids.length === 1) {
-      const existing = await api.get(`/entries/${ids[0]}`);
-      await api.put(`/entries/${ids[0]}`, {
+      const existing = await api.get(`/entries/${seg(ids[0])}`);
+      await api.put(`/entries/${seg(ids[0])}`, {
         date,
         customer_id: customerId,
         project_code: projectCode,
@@ -817,8 +817,8 @@ export async function commitCell(input) {
         input.value = was;
         return;
       }
-      const existing = await api.get(`/entries/${ids[0]}`);
-      await api.put(`/entries/${ids[0]}`, {
+      const existing = await api.get(`/entries/${seg(ids[0])}`);
+      await api.put(`/entries/${seg(ids[0])}`, {
         date,
         customer_id: customerId,
         project_code: projectCode,

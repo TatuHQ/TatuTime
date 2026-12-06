@@ -147,7 +147,8 @@ async function submitCategory(evt, scope) {
         : await api.post('/categories', body);
       if (scope === 'expense') {
         resetCategoryForm('expense');
-        $('expense-category-dialog').close();
+        const dialog = $('expense-category-dialog');
+        if (dialog.open) dialog.close();
         await refreshCategories();
         fillCategorySelect(saved.id);
         announce(`Category ${saved.name} added and selected.`);
@@ -352,7 +353,7 @@ async function saveExpenseBody() {
   if (converting && !(Number.parseFloat(rate) > 0)) {
     showFormError(
       $('expense-error'),
-      new Error(`Enter the ${entered}/${seg(billed)} exchange rate, or clear the amount's currency.`),
+      new Error(`Enter the ${entered}/${billed} exchange rate, or clear the amount's currency.`),
     );
     $('expense-rate').focus();
     return;

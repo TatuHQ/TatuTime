@@ -13,7 +13,7 @@
 // once, at the end (#11).
 
 
-import { api, queryString, seg } from './api.js';
+import { api, queryString } from './api.js';
 import { $, announce, formatMoney } from './dom.js';
 import { loadProjects, state } from './state.js';
 
@@ -95,7 +95,7 @@ export async function fetchRateQuote(from, to) {
   const answer = await fxQuote(from, to);
   const rate = String(answer.rate);
   if (!Number.isFinite(Number.parseFloat(rate)) || Number.parseFloat(rate) <= 0) {
-    const err = new Error(`${from}/${seg(to)} has no usable rate`);
+    const err = new Error(`${from}/${to} has no usable rate`);
     err.status = 503;
     throw err;
   }
@@ -218,7 +218,7 @@ export async function refreshExpenseConversion() {
     expensePair = pair;
     rateInput.value = '';
     dateInput.value = '';
-    note.textContent = `Looking up the ${entered}/${seg(billed)} reference rate…`;
+    note.textContent = `Looking up the ${entered}/${billed} reference rate…`;
     const fetched = await fetchRate(entered, billed);
     if (seq !== expenseConversionSeq || expensePair !== pair) return; // superseded by a newer pick
     if (fetched && Number.isFinite(fetched.rate)) {
@@ -231,7 +231,7 @@ export async function refreshExpenseConversion() {
         : 'No conversion needed.';
     } else {
       note.textContent =
-        `No published ${entered}/${seg(billed)} rate is available right now — enter the rate by hand.`;
+        `No published ${entered}/${billed} rate is available right now — enter the rate by hand.`;
     }
   }
   showConverted();

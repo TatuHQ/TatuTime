@@ -310,7 +310,7 @@ export async function issueInvoice(inv) {
   const due = preview
     ? ` It will be due ${preview.date} (${preview.label}).`
     : '';
-  if (!(await askConfirm(`Issue this invoice?${seg(due)} Its entries will be locked from editing, then the email dialog opens.`))) return;
+  if (!(await askConfirm(`Issue this invoice?${due} Its entries will be locked from editing, then the email dialog opens.`))) return;
   const id = inv.id;
   try {
     const issued = await api.post(`/invoices/${seg(id)}/issue`);
