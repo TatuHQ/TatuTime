@@ -88,7 +88,7 @@ RUN apt-get update \
     usr/lib/x86_64-linux-gnu/engines-3 usr/share/doc/libssl3t64 \
     -type f -exec md5sum {} + > var/lib/dpkg/status.d/libssl3t64.md5sums
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:46bae1955087b0be4992274c775bbc94896c664fad4a45c0ab0cbbb6d4cf47ea
 
 COPY --from=runtime-libs /overlay/ /
 
