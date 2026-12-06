@@ -4,7 +4,6 @@
 //! weekly). Off by default per user; one email per user per day; links come
 //! from the configured public_url.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,40 +33,6 @@ impl TimesheetReminderJob {
             state_path: root.join("timesheet_reminders.json"),
             fallback_org_name,
         }
-    }
-
-    fn load_state(&self) -> HashMap<String, String> {
-        std::fs::read_to_string(&self.state_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    }
-
-    fn save_state(&self, state: &HashMap<String, String>) {
-        let json = match serde_json::to_vec_pretty(state) {
-            Ok(json) => json,
-            Err(e) => {
-                tracing::error!(error = %e, "timesheet reminders: failed to encode state");
-                return;
-            }
-        };
-        if let Err(e) = crate::state_file::write_atomic(&self.state_path, &json) {
-            tracing::error!(
-                error = %e,
-                path = %self.state_path.display(),
-                "timesheet reminders: failed to commit state"
-            );
-        }
-    }
-
-    fn org(&self) -> crate::pdf::Org {
-        let profile = self
-            .store
-            .read_json_rel::<crate::domain::OrgProfile>("org_profile.json")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        crate::pdf::Org::resolve(&profile, &self.fallback_org_name)
     }
 
     pub fn due(
@@ -112,22 +77,22 @@ impl Job for TimesheetReminderJob {
                 return;
             }
         };
-        let Some(base) = cfg
-            .get_optional_str("public_url", &crate::appconfig::process_env)
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| !s.is_empty())
-        else {
-            tracing::warn!("timesheet reminders: public_url is not set; skipping");
+        let Some(base) = crate::reminder_support::absolute_base(
+            cfg.get_optional_str("public_url", &crate::appconfig::process_env)
+                .as_deref(),
+        ) else {
+            tracing::warn!("timesheet reminders: public_url is not set or not absolute; skipping");
             return;
         };
         let reminder_hour = cfg.get_int("reminder_hour", &crate::appconfig::process_env);
         let local = now.to_zoned_datetime(TimeZone::system());
         let today = local.date();
         let now_hour = local.hour() as i64;
-        let org = self.org();
-        let (from_name, reply_to) = crate::email_reminders::sender_opt(&self.store);
-        let audit = crate::audit::AuditLog::new(self.store.root());
-        let guard = crate::bulk_mail::BulkMailGuard::new(self.store.root());
+        let org = crate::reminder_support::org(&self.store, &self.fallback_org_name);
+        let send = crate::reminder_support::send_context(&self.store);
+        let (from_name, reply_to) = (send.from_name.clone(), send.reply_to.clone());
+        let audit = send.audit;
+        let guard = send.guard;
         let users = match self.store.list_users() {
             Ok(users) => users,
             Err(e) => {
@@ -135,7 +100,7 @@ impl Job for TimesheetReminderJob {
                 return;
             }
         };
-        let mut state = self.load_state();
+        let mut state = crate::reminder_support::load_state(&self.state_path);
         let mut changed = false;
         for user in users {
             if !user.active || user.email.trim().is_empty() {
@@ -242,7 +207,7 @@ impl Job for TimesheetReminderJob {
             }
         }
         if changed {
-            self.save_state(&state);
+            crate::reminder_support::save_state(&self.state_path, "timesheet reminders", &state);
         }
     }
 }

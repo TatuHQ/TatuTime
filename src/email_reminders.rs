@@ -72,15 +72,10 @@ impl EmailReminderJob {
     }
 
     fn load_state(&self) -> HashMap<String, CivilDate> {
-        std::fs::read_to_string(&self.state_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<HashMap<String, String>>(&s).ok())
-            .map(|m| {
-                m.into_iter()
-                    .filter_map(|(k, v)| CivilDate::strptime("%Y-%m-%d", &v).ok().map(|d| (k, d)))
-                    .collect()
-            })
-            .unwrap_or_default()
+        crate::reminder_support::load_state(&self.state_path)
+            .into_iter()
+            .filter_map(|(k, v)| CivilDate::strptime("%Y-%m-%d", &v).ok().map(|d| (k, d)))
+            .collect()
     }
 
     fn save_state(&self, state: &HashMap<String, CivilDate>) {
@@ -88,16 +83,7 @@ impl EmailReminderJob {
             .iter()
             .map(|(k, d)| (k.clone(), d.strftime("%Y-%m-%d").to_string()))
             .collect();
-        let bytes = match serde_json::to_vec(&serial) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                tracing::error!(error = %err, "invoice reminders: failed to encode state");
-                return;
-            }
-        };
-        if let Err(err) = crate::state_file::write_atomic(&self.state_path, &bytes) {
-            tracing::error!(error = %err, "invoice reminders: failed to write state");
-        }
+        crate::reminder_support::save_state(&self.state_path, "invoice reminders", &serial);
     }
 
     /// Pure selection: overdue invoices due for a reminder, given the map of

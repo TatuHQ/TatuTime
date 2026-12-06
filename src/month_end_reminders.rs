@@ -2,12 +2,10 @@
 //! On the last Monday-Friday of the month, at `reminder_hour` server-local, email
 //! every active admin to close the month. One email per admin per month; opt-in.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::auth::Role;
-use crate::domain::OrgProfile;
 use crate::email::{EmailMessage, EmailSender, render_month_end_reminder};
 use crate::scheduler::Job;
 use crate::store::Store;
@@ -33,36 +31,6 @@ impl MonthEndReminderJob {
             state_path: root.join("month_end_reminders.json"),
             fallback_org_name,
         }
-    }
-
-    fn load_state(&self) -> HashMap<String, String> {
-        std::fs::read_to_string(&self.state_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    }
-
-    fn save_state(&self, state: &HashMap<String, String>) {
-        let json = match serde_json::to_vec_pretty(state) {
-            Ok(json) => json,
-            Err(e) => {
-                tracing::error!(error = %e, "month-end reminders: failed to encode state");
-                return;
-            }
-        };
-        if let Err(e) = crate::state_file::write_atomic(&self.state_path, &json) {
-            tracing::error!(error = %e, "month-end reminders: failed to commit state");
-        }
-    }
-
-    fn org(&self) -> crate::pdf::Org {
-        let profile = self
-            .store
-            .read_json_rel::<OrgProfile>("org_profile.json")
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        crate::pdf::Org::resolve(&profile, &self.fallback_org_name)
     }
 }
 
@@ -91,18 +59,13 @@ impl Job for MonthEndReminderJob {
             return;
         }
 
-        let Some(base) = cfg
-            .get_optional_str("public_url", &crate::appconfig::process_env)
-            .map(|u| u.trim().trim_end_matches('/').to_string())
-            .filter(|u| !u.is_empty())
-        else {
-            tracing::warn!("month-end reminders: public_url is not configured");
+        let Some(base) = crate::reminder_support::absolute_base(
+            cfg.get_optional_str("public_url", &crate::appconfig::process_env)
+                .as_deref(),
+        ) else {
+            tracing::warn!("month-end reminders: public_url is not configured or not absolute");
             return;
         };
-        if !(base.starts_with("http://") || base.starts_with("https://")) {
-            tracing::warn!(public_url = %base, "month-end reminders: public_url is not absolute");
-            return;
-        }
 
         let reminder_hour = cfg.get_int("reminder_hour", &crate::appconfig::process_env);
 
@@ -130,13 +93,13 @@ impl Job for MonthEndReminderJob {
                 return;
             }
         };
-        let org = self.org();
-        let (from_name, reply_to) = crate::email_reminders::sender_opt(&self.store);
-        let audit = crate::audit::AuditLog::new(self.store.root());
-        let mut state = self.load_state();
+        let org = crate::reminder_support::org(&self.store, &self.fallback_org_name);
+        let send = crate::reminder_support::send_context(&self.store);
+        let (from_name, reply_to) = (send.from_name.clone(), send.reply_to.clone());
+        let audit = send.audit;
+        let guard = send.guard;
+        let mut state = crate::reminder_support::load_state(&self.state_path);
         let mut changed = false;
-
-        let guard = crate::bulk_mail::BulkMailGuard::new(self.store.root());
         for user in users {
             if !(user.active && user.role == Role::Admin && !user.email.trim().is_empty()) {
                 continue;
@@ -176,7 +139,7 @@ impl Job for MonthEndReminderJob {
         }
 
         if changed {
-            self.save_state(&state);
+            crate::reminder_support::save_state(&self.state_path, "month-end reminders", &state);
         }
     }
 }

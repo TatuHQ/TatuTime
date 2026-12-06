@@ -30,6 +30,7 @@ pub mod pdf;
 pub mod providers;
 pub mod ratelimit;
 pub mod recurring;
+pub mod reminder_support;
 pub mod reminders;
 pub mod report;
 pub mod retainer;
