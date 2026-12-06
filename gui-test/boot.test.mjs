@@ -25,7 +25,7 @@ renderPdfDocument = async (host) => { host.textContent = 'Rendered invoice'; ret
 ${prelude}
 window.bootTest = {
   dashRenderOverview, refreshInvoices, refreshCustomerPickers,
-  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip, refreshCategories,
+  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip, refreshCategories, fetchRate,
   refreshWeek, openWeekRowForm, saveWeekRow, fillProjectSelect, refreshTimeCal, calState,
   openInvoicePreview, closeInvoicePreview, showDeliveryRecord, formatTimelineStamp, startPdfWorker, pdfDeadline,
   // #349 journeys: the invoice action row, the year stepper and the manual
@@ -53,6 +53,54 @@ test('every ARIA reference resolves in the booted document (#578)', async () => 
       }
     }
   }
+  dom.window.close();
+});
+
+test('a superseded category failure does not announce (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path === '/categories') {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    return Promise.resolve({});
+  };
+  const first = context.refreshCategories();
+  const second = context.refreshCategories();
+  await yieldToEventLoop();
+  pending[1].resolve({ categories: [] });
+  await second;
+  pending[0].reject(new Error('stale failure'));
+  await first;
+  assert.doesNotMatch(document.getElementById('live-region').textContent,
+    /Categories could not be loaded/);
+  dom.window.close();
+});
+
+test('FX 503 fx_unavailable stays silent while other failures announce (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  context.api.get = async (path) => {
+    if (path.startsWith('/fx')) {
+      const err = new Error('no table');
+      err.status = 503;
+      err.payload = { error: { code: 'fx_unavailable' } };
+      throw err;
+    }
+    return {};
+  };
+  assert.equal(await context.fetchRate('EUR', 'GBP'), null);
+  assert.doesNotMatch(document.getElementById('live-region').textContent, /Exchange rate/);
+  context.api.get = async (path) => {
+    if (path.startsWith('/fx')) {
+      const err = new Error('gateway down');
+      err.status = 503;
+      err.payload = { error: { code: 'service_unavailable' } };
+      throw err;
+    }
+    return {};
+  };
+  await context.fetchRate('EUR', 'GBP');
+  assert.match(document.getElementById('live-region').textContent, /Exchange rate lookup failed/);
   dom.window.close();
 });
 
