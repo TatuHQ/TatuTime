@@ -556,8 +556,8 @@ async fn security_headers(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     use axum::http::header::{
-        CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
-        X_FRAME_OPTIONS,
+        CACHE_CONTROL, CONTENT_SECURITY_POLICY, HeaderValue, REFERRER_POLICY,
+        X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
     };
     // Asked before the inner service runs: `req` is consumed by `next.run`, and
     // the paths that must not be cached are chosen from the request, not the
@@ -574,14 +574,14 @@ async fn security_headers(
         path == "/api" || path.starts_with("/api/") || path == "/docs" || path == "/openapi.json";
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    h.insert(X_CONTENT_TYPE_OPTIONS, "nosniff".parse().expect("static"));
-    h.insert(REFERRER_POLICY, "no-referrer".parse().expect("static"));
-    h.insert(X_FRAME_OPTIONS, "DENY".parse().expect("static"));
+    h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     // Never advertise this single-company timesheet system to a crawler or a
     // search engine: the app is meant to be reachable from a LAN, not indexed.
     h.insert(
-        "x-robots-tag".parse::<HeaderName>().expect("static"),
-        "noindex, nofollow".parse().expect("static"),
+        HeaderName::from_static("x-robots-tag"),
+        HeaderValue::from_static("noindex, nofollow"),
     );
     // Features the app never uses (`web/` calls no `navigator.*` API and vendors
     // its own Swagger UI), disabled for the document *and* every embedded
@@ -590,30 +590,24 @@ async fn security_headers(
     // blob:`), and restricting them would disable a control the GUI does not
     // itself touch.
     h.insert(
-        "permissions-policy".parse::<HeaderName>().expect("static"),
-        "camera=(), microphone=(), geolocation=(), interest-cohort=()"
-            .parse()
-            .expect("static"),
+        HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), microphone=(), geolocation=(), interest-cohort=()"),
     );
     h.insert(
         CONTENT_SECURITY_POLICY,
-        "default-src 'self'; script-src 'self'; \
-         style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
-         font-src 'self'; connect-src 'self'; frame-ancestors 'none'; \
-         base-uri 'self'; form-action 'self'; \
-         object-src 'none'; worker-src 'self'; \
-         frame-src 'self' blob:"
-            .parse()
-            .expect("static"),
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; \
+             style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+             font-src 'self'; connect-src 'self'; frame-ancestors 'none'; \
+             base-uri 'self'; form-action 'self'; \
+             object-src 'none'; worker-src 'self'; \
+             frame-src 'self' blob:",
+        ),
     );
     if *secure {
         h.insert(
-            "strict-transport-security"
-                .parse::<HeaderName>()
-                .expect("static"),
-            "max-age=63072000; includeSubDomains"
-                .parse()
-                .expect("static"),
+            HeaderName::from_static("strict-transport-security"),
+            HeaderValue::from_static("max-age=63072000; includeSubDomains"),
         );
     }
     if no_store {
@@ -622,7 +616,7 @@ async fn security_headers(
         // about other people's timesheets needs. The GUI's own `index.html`
         // already answers `no-store` from `assets.rs`; this covers the API
         // surface that grew up without it.
-        h.insert(CACHE_CONTROL, "no-store".parse().expect("static"));
+        h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     res
 }

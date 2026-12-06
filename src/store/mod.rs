@@ -375,18 +375,9 @@ impl Store {
         let root = root.as_ref().to_path_buf();
         // Best-effort hygiene (review D6): a crash between tmp-write and
         // rename can strand `*.tmp` files; they are not documents.
-        for dir in [
-            "customers",
-            "users",
-            "invoices",
-            "categories",
-            "expenses",
-            "submissions",
-            "claims",
-        ] {
+        for dir in DOC_COLLECTIONS {
             prune_tmp_files(&root.join(dir));
         }
-        prune_tmp_files(&root.join(ENTRIES_DIR));
         if let Ok(days) = std::fs::read_dir(root.join(ENTRIES_DIR)) {
             for day in days.filter_map(|e| e.ok()) {
                 if day.path().is_dir() {
@@ -394,11 +385,18 @@ impl Store {
                 }
             }
         }
-        std::fs::create_dir_all(root.join("customers"))?;
-        std::fs::create_dir_all(root.join(ENTRIES_DIR))?;
-        std::fs::create_dir_all(root.join("users"))?;
-        std::fs::create_dir_all(root.join("categories"))?;
-        std::fs::create_dir_all(root.join("expenses"))?;
+        // Eager creation stays deliberately narrow: invoices/submissions/
+        // claims/archive are created on their first write. The names come from
+        // the Entity constants, not string literals (#572).
+        for dir in [
+            Customer::DIR,
+            ENTRIES_DIR,
+            User::DIR,
+            Category::DIR,
+            Expense::DIR,
+        ] {
+            std::fs::create_dir_all(root.join(dir))?;
+        }
         let max_docs = std::env::var("TATU_MAX_DOCS")
             .ok()
             .and_then(|s| s.parse().ok())

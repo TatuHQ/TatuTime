@@ -50,6 +50,24 @@ pub mod vault_config;
 
 pub type ApiResult = Result<Response, ApiError>;
 
+/// One body-read/parse core for the JSON extractors. QA-06: a chunked read
+/// reaches this path; a Content-Length over the cap is refused before routing
+/// and rewritten by the response-mapping layer. Preserve 413 as
+/// `payload_too_large`; every other read failure is the generic `bad_request`.
+async fn read_json_body<T: DeserializeOwned, S: Send + Sync>(
+    req: Request,
+    state: &S,
+) -> Result<T, ApiError> {
+    let body = Bytes::from_request(req, state).await.map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::payload_too_large()
+        } else {
+            ApiError::bad_request("failed to read the request body")
+        }
+    })?;
+    serde_json::from_slice::<T>(&body).map_err(|e| deser_error(e, &body))
+}
+
 /// JSON body that must arrive as exactly one unknown-field-rejecting object.
 pub struct ValidJson<T>(pub T);
 
@@ -57,20 +75,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for ValidJson<T> {
     type Rejection = ApiError;
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        // QA-06: the chunked read path reaches this extractor (a Content-Length
-        // over the cap is refused by `RequestBodyLimitLayer` before routing and
-        // is rewritten by the API's response-mapping layer). Preserve the
-        // transport's 413 as `payload_too_large`; every other body-read failure
-        // stays the generic `bad_request`. Neither branch echoes the limit.
-        let body = Bytes::from_request(req, state).await.map_err(|rejection| {
-            if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                ApiError::payload_too_large()
-            } else {
-                ApiError::bad_request("failed to read the request body")
-            }
-        })?;
-        let value = serde_json::from_slice::<T>(&body).map_err(|e| deser_error(e, &body))?;
-        Ok(ValidJson(value))
+        Ok(ValidJson(read_json_body(req, state).await?))
     }
 }
 
@@ -102,15 +107,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for OptionalValidJson<T
         if !json {
             return Err(ApiError::bad_request("expected application/json"));
         }
-        let body = Bytes::from_request(req, state).await.map_err(|rejection| {
-            if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                ApiError::payload_too_large()
-            } else {
-                ApiError::bad_request("failed to read the request body")
-            }
-        })?;
-        let value = serde_json::from_slice::<T>(&body).map_err(|e| deser_error(e, &body))?;
-        Ok(Self(Some(value)))
+        Ok(Self(Some(read_json_body(req, state).await?)))
     }
 }
 
