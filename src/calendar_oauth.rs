@@ -16,6 +16,7 @@ use base64::Engine as _;
 use serde_json::Value;
 
 use crate::calendar::{CalendarError, CalendarEvent};
+use crate::mutex_ext::lock;
 use crate::time::*;
 
 /// Minimal fetch abstraction over the provider HTTP APIs.
@@ -224,14 +225,6 @@ fn urlencoded(s: &str) -> String {
         }
     }
     out
-}
-
-/// Recover the inner guard from a poisoned `Mutex` rather than panicking: the
-/// values here (a pending-flow map and a token string) hold no invariant a
-/// mid-panic update could break, so recovery is always safe (project
-/// convention, cf. `revoke.rs`, `audit.rs`, `ratelimit.rs`; #261).
-fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 // ------------------------------------------------------------- oauth dance --

@@ -487,18 +487,12 @@ impl AppState {
     /// Snapshot of the live configuration (#94).
     #[must_use]
     pub fn cfg(&self) -> Arc<crate::appconfig::AppConfig> {
-        match self.cfg.lock() {
-            Ok(g) => g.clone(),
-            Err(p) => p.into_inner().clone(),
-        }
+        crate::mutex_ext::lock(&self.cfg).clone()
     }
 
     /// Hot-swaps the configuration after a `PUT /admin/config` (#94).
     pub fn reload_config(&self, cfg: Arc<crate::appconfig::AppConfig>) {
-        match self.cfg.lock() {
-            Ok(mut g) => *g = cfg,
-            Err(p) => *p.into_inner() = cfg,
-        }
+        *crate::mutex_ext::lock(&self.cfg) = cfg;
     }
 
     /// Swaps the email transport (tests inject a `RecordingEmailSender`).

@@ -33,6 +33,8 @@ mod lock;
 mod reminder_prefs;
 mod timer;
 mod txn;
+
+pub use txn::IssueInvoice;
 mod users;
 
 use io::prune_tmp_files;
@@ -438,6 +440,9 @@ impl Store {
     /// mutating method through `api::store_blocking`, which runs the whole
     /// operation — and thus any wait here — on the blocking pool (#254).
     fn write_lock(&self) -> Result<WriteGuard<'_>, StoreError> {
+        // Deliberate fail-closed exception to the recover-in-process policy: a
+        // panic while this guard was held may have written a partial document,
+        // so a poisoned writer lock must refuse new writes rather than recover.
         let mutex = self
             .write_guard
             .lock()

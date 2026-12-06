@@ -31,6 +31,15 @@ fn read_capped_pdf(path: &std::path::Path) -> Result<Vec<u8>, StoreError> {
 // interleave with another writer and leave half the pair applied (review
 // B4). Each of these takes the lock once and applies the whole unit.
 
+pub struct IssueInvoice<'a> {
+    pub id: Uuid,
+    pub now: Timestamp,
+    pub due: CivilDate,
+    pub subject: String,
+    pub terms: Option<PaymentTerms>,
+    pub pdf: &'a [u8],
+}
+
 impl Store {
     /// Issue an invoice atomically: refuse unless the stored invoice is a
     /// draft, then persist the transition **and** the archived PDF in one
@@ -44,16 +53,15 @@ impl Store {
     /// refused with [`StoreError::DraftOutOfDate`] **inside this transaction**
     /// — an entry edit cannot slip between the check and the persist, and the
     /// refusal writes nothing (no status change, no PDF, no lock).
-    #[allow(clippy::too_many_arguments)]
-    pub fn issue_invoice(
-        &self,
-        id: Uuid,
-        now: Timestamp,
-        due: CivilDate,
-        subject: String,
-        terms: Option<PaymentTerms>,
-        pdf: &[u8],
-    ) -> Result<Invoice, StoreError> {
+    pub fn issue_invoice(&self, input: IssueInvoice<'_>) -> Result<Invoice, StoreError> {
+        let IssueInvoice {
+            id,
+            now,
+            due,
+            subject,
+            terms,
+            pdf,
+        } = input;
         let _guard = self.write_lock()?;
         let Some(mut invoice) = read_json::<Invoice>(&self.doc_path::<Invoice>(&id.to_string()))?
         else {
@@ -118,16 +126,16 @@ impl Store {
         // #248: the same non-draft exclusion every builder uses, so a draft
         // whose line was billed elsewhere is stale too (never double-billed).
         let (excluded_entries, excluded_expenses) = crate::domain::already_invoiced(&invoices);
-        Ok(crate::domain::draft_is_stale(
+        Ok(crate::domain::draft_is_stale(crate::domain::StaleDraft {
             draft,
-            &customer,
-            &projects,
-            &users,
-            &entries,
-            &expenses,
-            &excluded_entries,
-            &excluded_expenses,
-        ))
+            customer: &customer,
+            projects: &projects,
+            users: &users,
+            entries: &entries,
+            expenses: &expenses,
+            excluded_entries: &excluded_entries,
+            excluded_expenses: &excluded_expenses,
+        }))
     }
 
     /// Archive an already-rendered PDF for an issued invoice that has no
@@ -546,6 +554,22 @@ impl Store {
 mod txn_tests {
     use super::*;
     use crate::domain::{Currency, InvoiceLine, InvoiceStatus, LineKind};
+
+    fn issue_draft(
+        store: &Store,
+        id: Uuid,
+        subject: String,
+        pdf: &[u8],
+    ) -> Result<Invoice, StoreError> {
+        store.issue_invoice(IssueInvoice {
+            id,
+            now: Timestamp::now(),
+            due: CivilDate::new(2026, 10, 21).unwrap(),
+            subject,
+            terms: None,
+            pdf,
+        })
+    }
     fn invoice() -> Invoice {
         Invoice {
             supersedes: None,
@@ -626,16 +650,7 @@ mod txn_tests {
             .pay_invoice(inv.id, Timestamp::now(), "ref".into())
             .unwrap_err();
         assert!(matches!(e, StoreError::Conflict(_)));
-        store
-            .issue_invoice(
-                inv.id,
-                Timestamp::now(),
-                CivilDate::new(2026, 10, 21).unwrap(),
-                "INV subject".into(),
-                None,
-                b"%PDF-1.4 test",
-            )
-            .unwrap();
+        issue_draft(&store, inv.id, "INV subject".into(), b"%PDF-1.4 test").unwrap();
         let paid = store
             .pay_invoice(inv.id, Timestamp::now(), "wire:1".into())
             .unwrap();
@@ -643,14 +658,7 @@ mod txn_tests {
         assert_eq!(paid.payment_reference, "wire:1");
         // Double issue now conflicts.
         assert!(matches!(
-            store.issue_invoice(
-                inv.id,
-                Timestamp::now(),
-                CivilDate::new(2026, 10, 21).unwrap(),
-                String::new(),
-                None,
-                b"%PDF-1.4 test"
-            ),
+            issue_draft(&store, inv.id, String::new(), b"%PDF-1.4 test"),
             Err(StoreError::Conflict(_))
         ));
     }
@@ -707,16 +715,7 @@ mod txn_tests {
         // A draft has no archive.
         let inv = store.create_invoice(invoice()).unwrap();
         assert!(store.invoice_pdf_bytes(inv.id).unwrap().is_none());
-        store
-            .issue_invoice(
-                inv.id,
-                Timestamp::now(),
-                CivilDate::new(2026, 10, 21).unwrap(),
-                String::new(),
-                None,
-                b"%PDF-1.4 first",
-            )
-            .unwrap();
+        issue_draft(&store, inv.id, String::new(), b"%PDF-1.4 first").unwrap();
         assert_eq!(
             store.invoice_pdf_bytes(inv.id).unwrap().unwrap(),
             b"%PDF-1.4 first"
@@ -744,16 +743,7 @@ mod txn_tests {
             store.attach_invoice_pdf(inv.id, b"x", Timestamp::now()),
             Err(StoreError::Conflict(_))
         ));
-        store
-            .issue_invoice(
-                inv.id,
-                Timestamp::now(),
-                CivilDate::new(2026, 10, 21).unwrap(),
-                String::new(),
-                None,
-                b"%PDF-1.4 doc",
-            )
-            .unwrap();
+        issue_draft(&store, inv.id, String::new(), b"%PDF-1.4 doc").unwrap();
         // Drafts-only delete guard lives in the API; the store removes the
         // PDF together with the document (same transaction).
         store.delete_invoice(inv.id).unwrap();
@@ -767,16 +757,7 @@ mod txn_tests {
         let mut inv = invoice();
         inv.total_minor = 30_000;
         let inv = store.create_invoice(inv).unwrap();
-        store
-            .issue_invoice(
-                inv.id,
-                Timestamp::now(),
-                CivilDate::new(2026, 10, 21).unwrap(),
-                String::new(),
-                None,
-                b"%PDF x",
-            )
-            .unwrap();
+        issue_draft(&store, inv.id, String::new(), b"%PDF x").unwrap();
         let p1 = store
             .record_payment(
                 inv.id,
@@ -851,16 +832,7 @@ mod txn_tests {
         let mut inv = invoice();
         inv.total_minor = 5_000;
         let inv = store.create_invoice(inv).unwrap();
-        store
-            .issue_invoice(
-                inv.id,
-                Timestamp::now(),
-                CivilDate::new(2026, 10, 21).unwrap(),
-                String::new(),
-                None,
-                b"%PDF x",
-            )
-            .unwrap();
+        issue_draft(&store, inv.id, String::new(), b"%PDF x").unwrap();
         store
             .record_payment(
                 inv.id,

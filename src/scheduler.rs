@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
+
+use crate::mutex_ext::lock;
 
 use crate::time::*;
 pub trait Job: Send + Sync {
@@ -96,13 +98,6 @@ impl Scheduler {
                 }
             }
         });
-    }
-}
-
-fn lock(m: &Mutex<HashMap<String, i64>>) -> MutexGuard<'_, HashMap<String, i64>> {
-    match m.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
     }
 }
 

@@ -167,10 +167,7 @@ impl Drop for SyncLease {
 #[must_use]
 pub fn try_lease(provider: &str, invoice: Uuid) -> Option<SyncLease> {
     let key = format!("{provider}:{invoice}");
-    let mut held = match SYNC_LEASES.lock() {
-        Ok(held) => held,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut held = crate::mutex_ext::lock(&SYNC_LEASES);
     held.insert(key.clone()).then(|| SyncLease { key })
 }
 

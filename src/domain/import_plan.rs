@@ -586,18 +586,30 @@ fn choice_source_client(choice: &CustomerChoice) -> &str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn reviewed_project(
-    choice: Option<&ProjectChoice>,
-    projects: &[Project],
+struct ProjectReview<'a> {
+    choice: Option<&'a ProjectChoice>,
+    projects: &'a [Project],
     customer_id: Uuid,
-    issues: &mut Vec<PlanIssue>,
-    source: &str,
+    issues: &'a mut Vec<PlanIssue>,
+    source: &'a str,
     record: Option<usize>,
     required: bool,
-    taken: &mut BTreeMap<Uuid, BTreeSet<String>>,
-    resolved: &mut BTreeMap<(String, Uuid), String>,
-) -> Option<String> {
+    taken: &'a mut BTreeMap<Uuid, BTreeSet<String>>,
+    resolved: &'a mut BTreeMap<(String, Uuid), String>,
+}
+
+fn reviewed_project(review: ProjectReview<'_>) -> Option<String> {
+    let ProjectReview {
+        choice,
+        projects,
+        customer_id,
+        issues,
+        source,
+        record,
+        required,
+        taken,
+        resolved,
+    } = review;
     match choice {
         Some(ProjectChoice::Existing {
             customer_id: mapped,
@@ -722,17 +734,28 @@ fn reviewed_project(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn reviewed_task(
-    choice: Option<&TaskChoice>,
-    tasks: &[Task],
+struct TaskReview<'a> {
+    choice: Option<&'a TaskChoice>,
+    tasks: &'a [Task],
     customer_id: Option<Uuid>,
-    project_code: Option<&str>,
-    source_task: &str,
-    issues: &mut Vec<PlanIssue>,
-    source: &str,
+    project_code: Option<&'a str>,
+    source_task: &'a str,
+    issues: &'a mut Vec<PlanIssue>,
+    source: &'a str,
     record: Option<usize>,
-) -> Option<String> {
+}
+
+fn reviewed_task(review: TaskReview<'_>) -> Option<String> {
+    let TaskReview {
+        choice,
+        tasks,
+        customer_id,
+        project_code,
+        source_task,
+        issues,
+        source,
+        record,
+    } = review;
     if source_task.trim().is_empty() {
         return None;
     }
@@ -1143,30 +1166,30 @@ pub fn plan(
                 Some(row.record),
             );
             let project_code = customer_id.and_then(|customer_id| {
-                reviewed_project(
-                    project_choices
+                reviewed_project(ProjectReview {
+                    choice: project_choices
                         .get(&project_key(&row.client, &row.project, &row.project_code))
                         .copied(),
-                    view.projects,
+                    projects: view.projects,
                     customer_id,
-                    &mut issues,
-                    "time",
-                    Some(row.record),
-                    true,
-                    &mut taken_codes,
-                    &mut resolved_project_codes,
-                )
+                    issues: &mut issues,
+                    source: "time",
+                    record: Some(row.record),
+                    required: true,
+                    taken: &mut taken_codes,
+                    resolved: &mut resolved_project_codes,
+                })
             });
-            let task_code = reviewed_task(
-                task_choices.get(&task_key(&row.task)).copied(),
-                view.tasks,
+            let task_code = reviewed_task(TaskReview {
+                choice: task_choices.get(&task_key(&row.task)).copied(),
+                tasks: view.tasks,
                 customer_id,
-                project_code.as_deref(),
-                &row.task,
-                &mut issues,
-                "time",
-                Some(row.record),
-            );
+                project_code: project_code.as_deref(),
+                source_task: &row.task,
+                issues: &mut issues,
+                source: "time",
+                record: Some(row.record),
+            });
             let hours = row
                 .hours_hundredths
                 .filter(|hours| *hours > 0)
@@ -1358,19 +1381,19 @@ pub fn plan(
                 Some(row.record),
             );
             let project_code = customer_id.and_then(|customer_id| {
-                reviewed_project(
-                    project_choices
+                reviewed_project(ProjectReview {
+                    choice: project_choices
                         .get(&project_key(&row.client, &row.project, &row.project_code))
                         .copied(),
-                    view.projects,
+                    projects: view.projects,
                     customer_id,
-                    &mut issues,
-                    "expense",
-                    Some(row.record),
-                    false,
-                    &mut taken_codes,
-                    &mut resolved_project_codes,
-                )
+                    issues: &mut issues,
+                    source: "expense",
+                    record: Some(row.record),
+                    required: false,
+                    taken: &mut taken_codes,
+                    resolved: &mut resolved_project_codes,
+                })
             });
             let category_id = reviewed_category(
                 category_choices.get(&category_key(&row.category)).copied(),

@@ -70,16 +70,26 @@ pub struct InvoiceInput {
 
 /// Shared selection pipeline for POST /invoices and /invoices/preview:
 /// gather sources, honour project filtering (#134), build the draft.
-#[allow(clippy::too_many_arguments)]
-async fn build_draft(
-    app: &AppState,
-    customer: &crate::domain::Customer,
+struct BuildDraft<'a> {
+    app: &'a AppState,
+    customer: &'a crate::domain::Customer,
     from: CivilDate,
     to: CivilDate,
     include_expenses: bool,
-    project_codes: &[crate::domain::ProjectCode],
+    project_codes: &'a [crate::domain::ProjectCode],
     line_grouping: crate::domain::LineGrouping,
-) -> Result<Invoice, ApiError> {
+}
+
+async fn build_draft(input: BuildDraft<'_>) -> Result<Invoice, ApiError> {
+    let BuildDraft {
+        app,
+        customer,
+        from,
+        to,
+        include_expenses,
+        project_codes,
+        line_grouping,
+    } = input;
     // #256: one directory walk of the customer's projects, reused for both the
     // unknown-code check and the selection filter (the staged wizard hit it
     // twice).

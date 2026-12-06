@@ -92,10 +92,7 @@ struct ReplayCache {
 impl ReplayCache {
     /// Records `key` as used until `expires_at`; false when it was already there.
     fn accept(&self, key: &str, expires_at: i64, now: i64) -> bool {
-        let mut seen = match self.seen.lock() {
-            Ok(seen) => seen,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut seen = crate::mutex_ext::lock(&self.seen);
         seen.retain(|_, expires| *expires > now);
         if seen.contains_key(key) {
             return false;

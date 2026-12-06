@@ -239,17 +239,28 @@ pub fn generate_invoice(
 /// still reproduce the stored snapshot (`rate_minor`, `amount_minor`). A line
 /// whose source is gone, changed, or already billed on another non-draft
 /// invoice makes the draft stale; a manual (fixed) line never does.
-#[allow(clippy::too_many_arguments)]
-pub fn draft_is_stale(
-    draft: &Invoice,
-    customer: &Customer,
-    projects: &[Project],
-    users: &[User],
-    entries: &[Entry],
-    expenses: &[Expense],
-    excluded_entries: &[Uuid],
-    excluded_expenses: &[Uuid],
-) -> bool {
+pub struct StaleDraft<'a> {
+    pub draft: &'a Invoice,
+    pub customer: &'a Customer,
+    pub projects: &'a [Project],
+    pub users: &'a [User],
+    pub entries: &'a [Entry],
+    pub expenses: &'a [Expense],
+    pub excluded_entries: &'a [Uuid],
+    pub excluded_expenses: &'a [Uuid],
+}
+
+pub fn draft_is_stale(input: StaleDraft<'_>) -> bool {
+    let StaleDraft {
+        draft,
+        customer,
+        projects,
+        users,
+        entries,
+        expenses,
+        excluded_entries,
+        excluded_expenses,
+    } = input;
     let project_by_code: std::collections::HashMap<&str, &Project> =
         projects.iter().map(|p| (p.code.0.as_str(), p)).collect();
     let user_by_id: std::collections::HashMap<Uuid, &User> =

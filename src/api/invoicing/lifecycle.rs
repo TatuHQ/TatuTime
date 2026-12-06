@@ -1,6 +1,6 @@
 use super::{
-    build_draft, content_for, load_template, money_for_email, org_for, resolve_due_date,
-    resolve_terms,
+    BuildDraft, build_draft, content_for, load_template, money_for_email, org_for,
+    resolve_due_date, resolve_terms,
 };
 use crate::api::*;
 use crate::domain::{InvoiceTimelineEvent, InvoiceTimelineEventKind};
@@ -19,15 +19,15 @@ pub async fn preview_invoice(
     if from > to {
         return Err(ApiError::bad_request("'from' must not be after 'to'"));
     }
-    let draft = build_draft(
-        &app,
-        &customer,
+    let draft = build_draft(BuildDraft {
+        app: &app,
+        customer: &customer,
         from,
         to,
-        input.include_expenses,
-        &input.project_codes,
-        input.line_grouping,
-    )
+        include_expenses: input.include_expenses,
+        project_codes: &input.project_codes,
+        line_grouping: input.line_grouping,
+    })
     .await?;
     Ok(Json(draft).into_response())
 }
@@ -46,15 +46,15 @@ pub async fn preview_invoice_pdf(
     if from > to {
         return Err(ApiError::bad_request("'from' must not be after 'to'"));
     }
-    let draft = build_draft(
-        &app,
-        &customer,
+    let draft = build_draft(BuildDraft {
+        app: &app,
+        customer: &customer,
         from,
         to,
-        input.include_expenses,
-        &input.project_codes,
-        input.line_grouping,
-    )
+        include_expenses: input.include_expenses,
+        project_codes: &input.project_codes,
+        line_grouping: input.line_grouping,
+    })
     .await?;
     let bytes = super::render_pdf_now(&app, &draft)?;
     Ok((
@@ -91,15 +91,15 @@ pub async fn create_invoice(
     if from > to {
         return Err(ApiError::bad_request("'from' must not be after 'to'"));
     }
-    let draft = build_draft(
-        &app,
-        &customer,
+    let draft = build_draft(BuildDraft {
+        app: &app,
+        customer: &customer,
         from,
         to,
-        input.include_expenses,
-        &input.project_codes,
-        input.line_grouping,
-    )
+        include_expenses: input.include_expenses,
+        project_codes: &input.project_codes,
+        line_grouping: input.line_grouping,
+    })
     .await?;
     let invoice = store_blocking("create_invoice", &app.store, move |s| {
         s.create_invoice(draft)
@@ -290,7 +290,14 @@ pub async fn issue_invoice(
     doc.watermark = None;
     let pdf = crate::pdf::render_invoice_pdf(&doc);
     let issued = store_blocking("issue_invoice", &app.store, move |s| {
-        s.issue_invoice(id, now, due, subject, terms, &pdf)
+        s.issue_invoice(crate::store::IssueInvoice {
+            id,
+            now,
+            due,
+            subject,
+            terms,
+            pdf: &pdf,
+        })
     })
     .await?;
     record_timeline(

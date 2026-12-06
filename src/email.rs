@@ -756,16 +756,26 @@ pub fn invoice_subject(number: &str, org: &str) -> String {
 /// configured payment-details block — when set, the email carries a
 /// "How to pay" section (no hosted checkout exists by design: the client
 /// pays in on the bank, and settlement is recorded manually).
-#[allow(clippy::too_many_arguments)]
-pub fn render_invoice_email(
-    customer: &str,
-    number: &str,
-    amount: &str,
-    due: Option<&str>,
-    org: &str,
-    pdf_attached: bool,
-    payment: Option<&str>,
-) -> String {
+pub struct InvoiceEmail<'a> {
+    pub customer: &'a str,
+    pub number: &'a str,
+    pub amount: &'a str,
+    pub due: Option<&'a str>,
+    pub org: &'a str,
+    pub pdf_attached: bool,
+    pub payment: Option<&'a str>,
+}
+
+pub fn render_invoice_email(email: InvoiceEmail<'_>) -> String {
+    let InvoiceEmail {
+        customer,
+        number,
+        amount,
+        due,
+        org,
+        pdf_attached,
+        payment,
+    } = email;
     let mut s = format!("Hi {customer},\n\nPlease find invoice {number} for {amount}");
     if let Some(due) = due {
         s.push_str(&format!(", due {due}"));
@@ -805,17 +815,28 @@ pub fn render_copy_email(
 /// Plain-text overdue-payment reminder for a single invoice. `pdf_attached`
 /// names the archived document riding along (#113). `payment` re-sends the
 /// customer's payment details so an overdue client has the account handy.
-#[allow(clippy::too_many_arguments)]
-pub fn render_reminder_email(
-    customer: &str,
-    number: &str,
-    amount: &str,
-    due: &str,
-    days_over: i64,
-    org: &str,
-    pdf_attached: bool,
-    payment: Option<&str>,
-) -> String {
+pub struct ReminderEmail<'a> {
+    pub customer: &'a str,
+    pub number: &'a str,
+    pub amount: &'a str,
+    pub due: &'a str,
+    pub days_over: i64,
+    pub org: &'a str,
+    pub pdf_attached: bool,
+    pub payment: Option<&'a str>,
+}
+
+pub fn render_reminder_email(email: ReminderEmail<'_>) -> String {
+    let ReminderEmail {
+        customer,
+        number,
+        amount,
+        due,
+        days_over,
+        org,
+        pdf_attached,
+        payment,
+    } = email;
     let document = if pdf_attached {
         " A PDF copy of the invoice is attached."
     } else {
@@ -1087,41 +1108,41 @@ mod tests {
 
     #[test]
     fn templates_include_key_fields() {
-        let inv = render_invoice_email(
-            "TatuTime",
-            "INV-1",
-            "1,200.00 EUR",
-            Some("2026-10-19"),
-            "Tatu",
-            true,
-            None,
-        );
+        let inv = render_invoice_email(InvoiceEmail {
+            customer: "TatuTime",
+            number: "INV-1",
+            amount: "1,200.00 EUR",
+            due: Some("2026-10-19"),
+            org: "Tatu",
+            pdf_attached: true,
+            payment: None,
+        });
         assert!(
             inv.contains("INV-1") && inv.contains("1,200.00 EUR") && inv.contains("2026-10-19")
         );
         // No payment details configured: no "How to pay" section invented.
         assert!(!inv.contains("How to pay"));
         // Configured: the block rides along verbatim.
-        let with_pay = render_invoice_email(
-            "TatuTime",
-            "INV-1",
-            "1,200.00 EUR",
-            Some("2026-10-19"),
-            "Tatu",
-            true,
-            Some("IBAN: EX00 0000 0000 0000 0000 00"),
-        );
+        let with_pay = render_invoice_email(InvoiceEmail {
+            customer: "TatuTime",
+            number: "INV-1",
+            amount: "1,200.00 EUR",
+            due: Some("2026-10-19"),
+            org: "Tatu",
+            pdf_attached: true,
+            payment: Some("IBAN: EX00 0000 0000 0000 0000 00"),
+        });
         assert!(with_pay.contains("How to pay:") && with_pay.contains("IBAN: EX00"));
-        let rem = render_reminder_email(
-            "TatuTime",
-            "INV-1",
-            "1,200.00 EUR",
-            "2026-10-19",
-            12,
-            "Tatu",
-            true,
-            None,
-        );
+        let rem = render_reminder_email(ReminderEmail {
+            customer: "TatuTime",
+            number: "INV-1",
+            amount: "1,200.00 EUR",
+            due: "2026-10-19",
+            days_over: 12,
+            org: "Tatu",
+            pdf_attached: true,
+            payment: None,
+        });
         assert!(
             rem.contains("12 day(s) overdue") && rem.contains("INV-1") && rem.contains("PDF copy")
         );

@@ -83,15 +83,10 @@ impl BulkMailGuard {
             .and_then(|raw| serde_json::from_str::<BulkState>(&raw).ok())
         {
             Some(state) => {
-                memory()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(self.path.clone(), state.clone());
+                crate::mutex_ext::lock(memory()).insert(self.path.clone(), state.clone());
                 state
             }
-            None => memory()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            None => crate::mutex_ext::lock(memory())
                 .get(&self.path)
                 .cloned()
                 .unwrap_or_default(),
@@ -99,10 +94,7 @@ impl BulkMailGuard {
     }
 
     fn save(&self, state: &BulkState) {
-        memory()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(self.path.clone(), state.clone());
+        crate::mutex_ext::lock(memory()).insert(self.path.clone(), state.clone());
         match serde_json::to_vec_pretty(state) {
             Ok(json) => {
                 if let Err(e) = crate::state_file::write_atomic(&self.path, &json) {

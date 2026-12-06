@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::mutex_ext::lock;
+
 use crate::time::*;
 use serde::{Deserialize, Serialize};
 
@@ -77,13 +79,6 @@ impl Revocations {
         // fall back to the in-memory view if the file read failed entirely
         let list = lock(&self.inner);
         list.iter().any(|r| r.jti == jti && r.exp > now_ts)
-    }
-}
-
-fn lock(m: &Mutex<Vec<Revoked>>) -> std::sync::MutexGuard<'_, Vec<Revoked>> {
-    match m.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
     }
 }
 

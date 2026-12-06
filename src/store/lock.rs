@@ -7,10 +7,7 @@ impl Store {
     pub(super) fn invalidate_lock_snapshot(&self) {
         self.lock_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        match self.lock_cache.lock() {
-            Ok(mut cache) => *cache = None,
-            Err(poisoned) => *poisoned.into_inner() = None,
-        }
+        *crate::mutex_ext::lock(&self.lock_cache) = None;
     }
 
     /// The #18 lock snapshot: every frozen entry and expense id, memoized on
@@ -33,10 +30,7 @@ impl Store {
                 .load(std::sync::atomic::Ordering::Acquire);
             let stamp = self.lock_stamp();
             {
-                let cache = self
-                    .lock_cache
-                    .lock()
-                    .map_err(|_| StoreError::Io("lock cache poisoned".into()))?;
+                let cache = crate::mutex_ext::lock(&self.lock_cache);
                 if let Some((cached, cached_generation, snapshot)) = cache.as_ref()
                     && *cached == stamp
                     && *cached_generation == generation
@@ -54,9 +48,8 @@ impl Store {
             {
                 continue;
             }
-            if let Ok(mut cache) = self.lock_cache.lock() {
-                *cache = Some((stamp, generation, Arc::clone(&snapshot)));
-            }
+            *crate::mutex_ext::lock(&self.lock_cache) =
+                Some((stamp, generation, Arc::clone(&snapshot)));
             return Ok(snapshot);
         }
     }

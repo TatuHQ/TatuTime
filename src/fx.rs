@@ -110,9 +110,7 @@ fn attr<'a>(text: &'a str, key: &str) -> Option<&'a str> {
 /// explicit override (see [`set_rates_document`]), the configured offline file,
 /// then nothing — the network cache takes over.
 fn document() -> Option<String> {
-    if let Ok(guard) = override_doc().lock()
-        && let Some(doc) = guard.as_ref()
-    {
+    if let Some(doc) = crate::mutex_ext::lock(override_doc()).as_ref() {
         return Some(doc.clone());
     }
     rates_file()
@@ -169,7 +167,7 @@ fn cache() -> &'static Cache {
 /// outside the cache lock, so a slow network call cannot block other callers;
 /// a failed refresh with no usable table answers `Unavailable`.
 fn table() -> Result<Rates, FxError> {
-    let cached = cache().lock().map_err(|_| FxError::Unavailable)?.clone();
+    let cached = crate::mutex_ext::lock(cache()).clone();
     if let Some((fetched_at, rates)) = &cached
         && fetched_at.elapsed() < CACHE_TTL
     {
@@ -178,7 +176,7 @@ fn table() -> Result<Rates, FxError> {
     let fresh = fetch()
         .and_then(|text| parse_ecb(&text))
         .ok_or(FxError::Unavailable)?;
-    *cache().lock().map_err(|_| FxError::Unavailable)? = Some((Instant::now(), fresh.clone()));
+    *crate::mutex_ext::lock(cache()) = Some((Instant::now(), fresh.clone()));
     Ok(fresh)
 }
 
