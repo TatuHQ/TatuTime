@@ -547,7 +547,15 @@ class Marionette:
 # streaming -- exactly what closing the invoice preview does -- makes the
 # viewer's own stream listener abort, and the error is raised inside the
 # viewer's resource rather than in app code.
-IGNORED_CONSOLE = ("resource://gre/", "chrome://", "resource://pdf.js/")
+IGNORED_CONSOLE = (
+    "resource://gre/",
+    "chrome://",
+    "resource://pdf.js/",
+    # Firefox 145 emits this warning when a dialog close/microtask checkpoint is
+    # reordered by the browser itself. Reproduced on main and on pages with no
+    # app failure; it carries no source location and no app exception.
+    "execution of microtasks on this page was reordered",
+)
 
 INSTALL_CONSOLE_LISTENER = r"""
 if (typeof globalThis.__ttConsole === 'undefined') {
@@ -806,13 +814,12 @@ class Gate:
 
         The only exclusion is `IGNORED_CONSOLE`: messages whose source is a
         browser-internal resource (`resource://gre/`, `chrome://`,
-        `resource://pdf.js/`). Those are Firefox's own teardown races — its
-        JSWindowActor on a navigated form page, or its PDF viewer when a
-        blob-URL PDF frame is torn down mid-stream — reproducible with any page
-        doing the equivalent, unrelated to the app, and unfixable from this
-        repository. Every app-origin message (a module MIME refusal, a boot
-        exception, a CSP violation, a failed subresource) carries the app URL and
-        is never excluded.
+        `resource://pdf.js/`), plus Firefox's own "execution of microtasks ...
+        reordered" warning. Those are browser teardown/checkpoint races —
+        reproduced on main, with no app exception or source location, and
+        unfixable from this repository. Every app-origin failure (a module MIME
+        refusal, a boot exception, a CSP violation, a failed subresource) is
+        never excluded.
         """
         new, mark = self.console_since(self.console_seen)
         self.console_seen = mark
