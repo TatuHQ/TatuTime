@@ -588,10 +588,7 @@ impl AppConfig {
     fn persist(&self) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&Value::Object(self.stored.clone()))
             .map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())?;
-        Ok(())
+        crate::state_file::write_atomic(&self.path, &bytes).map_err(|e| e.to_string())
     }
 
     /// The effective table for `GET /api/admin/config`: every whitelisted key with

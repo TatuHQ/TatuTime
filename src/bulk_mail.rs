@@ -103,15 +103,10 @@ impl BulkMailGuard {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(self.path.clone(), state.clone());
-        let tmp = self.path.with_extension("json.tmp");
-        match serde_json::to_string_pretty(state) {
+        match serde_json::to_vec_pretty(state) {
             Ok(json) => {
-                if let Err(e) = std::fs::write(&tmp, json) {
-                    tracing::error!(error = %e, "bulk mail: could not write state file");
-                    return;
-                }
-                if let Err(e) = std::fs::rename(&tmp, &self.path) {
-                    tracing::error!(error = %e, "bulk mail: could not move state file into place");
+                if let Err(e) = crate::state_file::write_atomic(&self.path, &json) {
+                    tracing::error!(error = %e, "bulk mail: could not commit state file");
                 }
             }
             Err(e) => {

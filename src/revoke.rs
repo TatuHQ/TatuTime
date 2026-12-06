@@ -49,7 +49,14 @@ impl Revocations {
                 exp,
             });
         }
-        write_atomic(&self.path, &serde_json::to_vec(&*list).unwrap_or_default());
+        match serde_json::to_vec(&*list) {
+            Ok(bytes) => {
+                if let Err(err) = crate::state_file::write_atomic(&self.path, &bytes) {
+                    tracing::error!(error = %err, "revocation state write failed");
+                }
+            }
+            Err(err) => tracing::error!(error = %err, "revocation state encode failed"),
+        }
     }
 
     /// True if this token id has been revoked and has not yet expired.
@@ -70,14 +77,6 @@ impl Revocations {
         // fall back to the in-memory view if the file read failed entirely
         let list = lock(&self.inner);
         list.iter().any(|r| r.jti == jti && r.exp > now_ts)
-    }
-}
-
-/// tmp+rename so a concurrent backup never archives a truncated file (B7).
-fn write_atomic(path: &std::path::Path, bytes: &[u8]) {
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, bytes).is_ok() {
-        let _ = fs::rename(&tmp, path);
     }
 }
 

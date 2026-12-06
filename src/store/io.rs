@@ -299,8 +299,7 @@ where
     let bytes = serde_json::to_vec_pretty(value)
         .map_err(|e| StoreError::Io(format!("serialisation failed: {e}")))?;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    crate::state_file::write_atomic_with_tmp(path, &tmp, &bytes)?;
     Ok(())
 }
 
@@ -308,8 +307,7 @@ where
 /// under the same writer lock; stranded `.tmp` files are pruned on open.
 pub(super) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let tmp = path.with_extension("pdf.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    crate::state_file::write_atomic_with_tmp(path, &tmp, bytes)?;
     Ok(())
 }
 

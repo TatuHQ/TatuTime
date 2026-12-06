@@ -44,23 +44,14 @@ impl TimesheetReminderJob {
     }
 
     fn save_state(&self, state: &HashMap<String, String>) {
-        let tmp = self.state_path.with_extension("json.tmp");
-        let json = match serde_json::to_string_pretty(state) {
+        let json = match serde_json::to_vec_pretty(state) {
             Ok(json) => json,
             Err(e) => {
                 tracing::error!(error = %e, "timesheet reminders: failed to encode state");
                 return;
             }
         };
-        if let Err(e) = std::fs::write(&tmp, json) {
-            tracing::error!(
-                error = %e,
-                path = %tmp.display(),
-                "timesheet reminders: failed to write state"
-            );
-            return;
-        }
-        if let Err(e) = std::fs::rename(&tmp, &self.state_path) {
+        if let Err(e) = crate::state_file::write_atomic(&self.state_path, &json) {
             tracing::error!(
                 error = %e,
                 path = %self.state_path.display(),

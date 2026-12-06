@@ -88,11 +88,15 @@ impl EmailReminderJob {
             .iter()
             .map(|(k, d)| (k.clone(), d.strftime("%Y-%m-%d").to_string()))
             .collect();
-        // tmp+rename (review B7): concurrent backups must not see truncation.
-        let tmp = self.state_path.with_extension("json.tmp");
-        let bytes = serde_json::to_vec(&serial).unwrap_or_default();
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &self.state_path);
+        let bytes = match serde_json::to_vec(&serial) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::error!(error = %err, "invoice reminders: failed to encode state");
+                return;
+            }
+        };
+        if let Err(err) = crate::state_file::write_atomic(&self.state_path, &bytes) {
+            tracing::error!(error = %err, "invoice reminders: failed to write state");
         }
     }
 

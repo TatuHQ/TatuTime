@@ -68,7 +68,14 @@ impl Scheduler {
             for name in &fired {
                 last.insert(name.clone(), now_ts);
             }
-            write_state(&self.path, &serde_json::to_vec(&*last).unwrap_or_default());
+            match serde_json::to_vec(&*last) {
+                Ok(bytes) => {
+                    if let Err(err) = crate::state_file::write_atomic(&self.path, &bytes) {
+                        tracing::error!(error = %err, "scheduler state write failed");
+                    }
+                }
+                Err(err) => tracing::error!(error = %err, "scheduler state encode failed"),
+            }
         }
     }
 
@@ -89,15 +96,6 @@ impl Scheduler {
                 }
             }
         });
-    }
-}
-
-/// Atomic state write (tmp+rename, review B7): the backup CLI reads the data
-/// dir concurrently and must never see a truncated scheduler.json.
-fn write_state(path: &Path, bytes: &[u8]) {
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, bytes).is_ok() {
-        let _ = fs::rename(&tmp, path);
     }
 }
 
