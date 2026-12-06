@@ -12,6 +12,7 @@ import { createSeqGuard } from './seq.js';
 import { customerName, fillCustomerSelect, fillProjectSelect, fillTaskSelect, refreshProjectPicker, state } from './state.js';
 
 const daySeq = createSeqGuard();
+const weekStripSeq = createSeqGuard();
 
 /// The entry list walks its pages in `(date, id)` order — the total order that
 /// makes a keyset cursor safe while writes land mid-walk (#334) — and a
@@ -54,6 +55,7 @@ export function setDayLabel() {
 
 // The week strip: totals per day for the week containing the selected day.
 export async function refreshWeekStrip() {
+  const isCurrent = weekStripSeq();
   const d = dayDate();
   const start = mondayOf(d);
   const end = addDays(start, 6);
@@ -61,9 +63,10 @@ export async function refreshWeekStrip() {
   try {
     entries = (await fetchAll(`/entries?from=${start}&to=${end}`, 'entries')).rows;
   } catch {
-    $('week-strip').textContent = '';
+    if (isCurrent()) $('week-strip').textContent = '';
     return;
   }
+  if (!isCurrent()) return; // #575: a newer strip render owns the DOM
   const totals = {};
   for (const e of entries) totals[e.date] = (totals[e.date] || 0) + Math.round(e.hours * 100);
   // A day whose time has been invoiced wears the lock instead of the success
@@ -75,9 +78,11 @@ export async function refreshWeekStrip() {
   try {
     stripLocks = await weekLockIndex();
   } catch (err) {
+    if (!isCurrent()) return;
     announce(`Week locks unavailable (${err?.message ?? String(err)}); showing totals without lock icons.`);
     stripLocks = { ids: new Set(), invoiced: new Map() };
   }
+  if (!isCurrent()) return; // #575: weekLockIndex may have awaited too
   const invoicedDates = new Set(
     entries.filter((e) => stripLocks.invoiced.has(e.id)).map((e) => e.date),
   );

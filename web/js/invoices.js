@@ -1140,12 +1140,17 @@ function releasePreviewPdfUrl() {
 /// invoice id alone cannot tell two renders apart -- only the newest render may
 /// frame a document, report a failure, or own a blob URL.
 let previewRenderSeq = 0;
+let timelineRenderSeq = 0;
 
 /// True while `seq`'s render is still the one the panel wants: the newest render
 /// *and* still the invoice on screen. Both halves are needed -- a close-and-
 /// reopen of the same invoice leaves the id equal but the render superseded.
 function previewRenderCurrent(seq, id) {
   return seq === previewRenderSeq && invoicePreview !== null && invoicePreview.id === id;
+}
+
+function timelineRenderCurrent(seq, id) {
+  return seq === timelineRenderSeq && invoicePreview !== null && invoicePreview.id === id;
 }
 
 export function invoiceBalance(inv) {
@@ -1259,13 +1264,14 @@ function timelineEntry(ev) {
 async function renderTimeline(inv) {
   const list = $('ip-timeline');
   const state = $('ip-timeline-state');
+  const seq = ++timelineRenderSeq;
   list.textContent = '';
   state.hidden = true;
   state.textContent = '';
   const id = inv.id;
   try {
     const data = await api.get(`/invoices/${id}/timeline`);
-    if (!invoicePreview || invoicePreview.id !== id) return;
+    if (!timelineRenderCurrent(seq, id)) return;
     const events = data.events || [];
     // Import provenance is history, not a status: surface it as the oldest
     // timeline entry (the import may predate any recorded event on the
@@ -1287,7 +1293,7 @@ async function renderTimeline(inv) {
     }
     for (const ev of events) list.appendChild(timelineEntry(ev));
   } catch (err) {
-    if (!invoicePreview || invoicePreview.id !== id) return;
+    if (!timelineRenderCurrent(seq, id)) return;
     previewTimeline = [];
     state.textContent = `History unavailable — ${err.message}`;
     state.hidden = false;
