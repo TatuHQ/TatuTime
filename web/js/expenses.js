@@ -151,7 +151,7 @@ async function submitCategory(evt, scope) {
         if (dialog.open) dialog.close();
         await refreshCategories();
         fillCategorySelect(saved.id);
-        announce(`Category ${saved.name} added and selected.`);
+        announce(`Category ${saved.name || $('expense-category-name').value.trim()} added and selected.`);
         $('expense-category').focus();
       } else {
         closeCategoryDialog();

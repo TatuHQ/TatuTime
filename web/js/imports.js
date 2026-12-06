@@ -186,6 +186,8 @@ async function loadOptions(force = false) {
     } catch (err) {
         if (err?.name === 'AbortError') return;
         throw err;
+    } finally {
+        if (optionsController === controller) optionsController = null;
     }
 }
 

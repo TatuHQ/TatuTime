@@ -52,7 +52,7 @@ function fxUrl(from, to) {
 async function fxQuote(from, to) {
   const answer = await api.get(fxUrl(from, to));
   return {
-    rate: answer.rate ?? '',
+    rate: answer.rate,
     date: answer.date || '',
     source: answer.source || '',
   };
@@ -65,7 +65,7 @@ export async function fetchRate(from, to) {
   try {
     const answer = await fxQuote(from, to);
     return {
-      rate: Number.parseFloat(answer.rate),
+      rate: Number.parseFloat(answer.rate ?? ''),
       date: answer.date,
       source: answer.source,
     };
@@ -93,7 +93,7 @@ export async function fetchRate(from, to) {
 /// anywhere: it is parsed per `convertMinor` only to multiply.
 export async function fetchRateQuote(from, to) {
   const answer = await fxQuote(from, to);
-  const rate = String(answer.rate);
+  const rate = String(answer.rate ?? '');
   if (!Number.isFinite(Number.parseFloat(rate)) || Number.parseFloat(rate) <= 0) {
     const err = new Error(`${from}/${to} has no usable rate`);
     err.status = 503;

@@ -24,7 +24,9 @@ export function requestFailure(method, url, res, data) {
   return err;
 }
 
-/// One path segment, encoded the same way everywhere (#579).
+/// One path segment, encoded the same way everywhere (#579). `encodeURIComponent`
+/// leaves `!'()*` literal (legal RFC 3986 path characters); the app keeps that
+/// standard rather than a custom unreserved-set encoder.
 export function seg(value) {
   return encodeURIComponent(String(value));
 }
