@@ -166,6 +166,10 @@ export function showConverted() {
 /// the readout shows the value in the billed currency.
 let expenseConversionSeq = 0;
 
+/// One in-flight quote per pair: overlapping refreshes of the same pair join
+/// it instead of firing duplicate provider requests.
+let expensePending = null;
+
 export async function refreshExpenseConversion() {
   const seq = ++expenseConversionSeq;
   const rateInput = $('expense-rate');
@@ -228,22 +232,30 @@ export async function refreshExpenseConversion() {
         `No published ${entered}/${billed} rate is available right now — enter the rate by hand.`;
     }
   };
+  const fetchPair = () => {
+    if (!expensePending || expensePending.pair !== pair) {
+      const promise = fetchRate(entered, billed).finally(() => {
+        if (expensePending?.pair === pair) expensePending = null;
+      });
+      expensePending = { pair, promise };
+    }
+    return expensePending.promise;
+  };
   if (pair !== expensePair) {
     expensePair = pair;
     rateInput.value = '';
     dateInput.value = '';
     note.textContent = `Looking up the ${entered}/${billed} reference rate…`;
-    const fetched = await fetchRate(entered, billed);
-    // The pair is the validity key for the *rate*: a newer customer change
-    // clears it, but a concurrent refresh of the same pair must not suppress
-    // the write (that left the field blank after an overlapping change).
-    if (expensePair !== pair) return;
+    const fetched = await fetchPair();
+    // A newer pick owns the prefill; if it is the same pair, the join below
+    // applies the shared result rather than this superseded invocation.
+    if (seq !== expenseConversionSeq || expensePair !== pair) return;
     applyRate(fetched);
   } else if (!rateInput.value) {
-    // A previous invocation set `expensePair` and is still fetching; join it
-    // by issuing the same pair rather than leaving the field empty forever.
-    const fetched = await fetchRate(entered, billed);
-    if (expensePair !== pair) return;
+    // A previous invocation set `expensePair` and is still fetching; join the
+    // one in-flight quote instead of firing a duplicate.
+    const fetched = await fetchPair();
+    if (seq !== expenseConversionSeq || expensePair !== pair) return;
     applyRate(fetched);
   }
   showConverted();
