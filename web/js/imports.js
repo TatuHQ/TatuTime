@@ -141,6 +141,7 @@ let optionsController = null;
 
 async function loadOptions(force = false) {
     if (optionsLoaded && !force) return;
+    if (force) optionsLoaded = false;
     optionsController?.abort();
     const controller = new AbortController();
     optionsController = controller;
@@ -750,7 +751,10 @@ export async function newBatch() {
 let openingBatch = false;
 
 export async function openBatch(id) {
-    if (openingBatch) return;
+    if (openingBatch) {
+        announce('Another import batch is still opening.');
+        return;
+    }
     openingBatch = true;
     clearError();
     resetPreview();

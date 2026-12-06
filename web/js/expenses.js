@@ -63,6 +63,8 @@ export async function refreshCategories() {
 
 // Settings → Expense categories and the expense dialog's quick-add share one
 // open/reset routine; only the ids and the submit body differ (#579).
+// The expense quick-add is create-only (no hidden id, title or save label);
+// the settings scope additionally supports editing, so it carries those slots.
 function categoryForm(scope = 'settings') {
   return scope === 'expense'
     ? {
