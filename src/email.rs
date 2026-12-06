@@ -458,12 +458,29 @@ impl SmtpConn {
     /// An SMTP reply is a short status line; anything this large is not one.
     const MAX_REPLY_BYTES: usize = 64 * 1024;
 
-    /// Reads SMTP replies until the final `NNN ` line; returns its code.
+    /// Reads SMTP replies until the final `NNN ` line; returns its code. A
+    /// reply must arrive within 30 seconds **total**; the per-read timeout is
+    /// reset by every byte, so the whole loop is bounded here (#571).
     fn read_reply(&mut self) -> Result<u16, EmailError> {
         use std::io::Read;
+        // #571: the per-read socket timeout is reset by every byte. A hostile
+        // relay could drip one byte just inside it and pin this blocking
+        // worker for days; bound the whole reply, not each read.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut buf: Vec<u8> = Vec::new();
         let mut byte = [0u8; 1];
         loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                tracing::warn!(
+                    bytes = buf.len(),
+                    "SMTP reply exceeded the 30s total deadline"
+                );
+                return Err(EmailError::Transport("SMTP reply timed out".into()));
+            }
+            self.stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|e| EmailError::Transport(e.to_string()))?;
             let n = self
                 .stream
                 .read(&mut byte)
@@ -676,8 +693,9 @@ fn build_mime_with_sender(msg: &EmailMessage, sender: Option<&str>) -> Result<St
                 use base64::Engine;
                 let enc = base64::engine::general_purpose::STANDARD.encode(bytes);
                 let ctype = attachment_content_type(name);
+                let filename = escape_filename(name);
                 h.push_str(&format!(
-                    "\r\n--tt\r\nContent-Type: {ctype}\r\nContent-Disposition: attachment; filename=\"{name}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                    "\r\n--tt\r\nContent-Type: {ctype}\r\nContent-Disposition: attachment; filename=\"{filename}\"\r\nContent-Transfer-Encoding: base64\r\n\r\n"
                 ));
                 for chunk in enc.as_bytes().chunks(76) {
                     h.push_str(&String::from_utf8_lossy(chunk));
@@ -688,6 +706,20 @@ fn build_mime_with_sender(msg: &EmailMessage, sender: Option<&str>) -> Result<St
         }
     }
     Ok(h)
+}
+
+/// RFC 5322 quoted-string escaping for a filename parameter (#568). Control
+/// characters are already refused by `guard_headers`; quotes and backslashes
+/// still break the parameter if left raw.
+fn escape_filename(name: &str) -> String {
+    let mut escaped = String::with_capacity(name.len());
+    for ch in name.chars() {
+        if ch == '"' || ch == '\\' {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
 }
 
 /// The MIME type for an attachment, from the only hint storage keeps: the
@@ -1208,6 +1240,30 @@ mod tests {
         };
         let mime = build_mime(&m).expect("a legitimate message builds");
         assert!(mime.contains("Content-Type: application/pdf"), "{mime}");
+    }
+
+    #[test]
+    fn attachment_filenames_escape_quotes_and_backslashes() {
+        let name = "a\"b\\c.pdf";
+        assert_eq!(escape_filename(name), "a\\\"b\\\\c.pdf");
+        let m = EmailMessage {
+            to: vec!["x@y.co".into()],
+            subject: "S".into(),
+            text: "body".into(),
+            html: None,
+            attachments: vec![(name.into(), b"%PDF-1.4".to_vec())],
+            from_name: None,
+            reply_to: None,
+        };
+        let mime = build_mime(&m).expect("a legitimate message builds");
+        assert!(
+            mime.contains(&format!("filename=\"{}\"", escape_filename(name))),
+            "escaped filename missing from {mime}"
+        );
+        assert!(
+            !mime.contains("filename=\"a\"b"),
+            "an unescaped quote broke the parameter: {mime}"
+        );
     }
 
     #[test]
