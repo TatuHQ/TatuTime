@@ -2,6 +2,9 @@
 //! keep serving. A panic mid-update must not wedge the API; the values these
 //! locks protect are either whole documents or counters whose invariants are
 //! re-established on the next write.
+//!
+//! The store writer lock is the deliberate exception: a panic there may have
+//! left a partial document, so `Store::write_lock` stays fail-closed.
 
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 

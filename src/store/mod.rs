@@ -441,8 +441,9 @@ impl Store {
     /// operation — and thus any wait here — on the blocking pool (#254).
     fn write_lock(&self) -> Result<WriteGuard<'_>, StoreError> {
         // Deliberate fail-closed exception to the recover-in-process policy: a
-        // panic while this guard was held may have written a partial document,
-        // so a poisoned writer lock must refuse new writes rather than recover.
+        // panic while a writer held this lock may have left the document in a
+        // partially-written state; recovering the lock would let the next
+        // writer proceed on top of that state, so new writes are refused.
         let mutex = self
             .write_guard
             .lock()
