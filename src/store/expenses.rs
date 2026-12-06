@@ -52,7 +52,10 @@ impl Store {
         self.get_doc::<Category>(&id.to_string())
     }
 
-    pub fn put_category(&self, category: &Category) -> Result<(), StoreError> {
+    /// Test/import bulk write: caller owns uniqueness. User-facing category
+    /// writes must use [`Self::put_category_unique`].
+    #[cfg(test)]
+    pub(crate) fn put_category(&self, category: &Category) -> Result<(), StoreError> {
         self.put_doc(category)
     }
 
@@ -74,15 +77,6 @@ impl Store {
         }
         self.ensure_capacity_for_new::<Category>(&category.id.to_string())?;
         self.write_doc_locked(category)
-    }
-
-    pub fn update_category(&self, category: &Category) -> Result<(), StoreError> {
-        let _guard = self.write_lock()?;
-        let path = self.doc_path::<Category>(&category.id.to_string());
-        if !path.exists() {
-            return Err(StoreError::NotFound);
-        }
-        write_json(&path, category)
     }
 
     /// Rename/update with the uniqueness check inside the same writer lock.
