@@ -6,8 +6,9 @@
 // module, and original invoice PDFs open through the admin-only archived-member
 // route.
 
-import { api } from './api.js';
-import { $, announce, askConfirm, clearFormError, el, formatMoney, showFormError, statusChip } from './dom.js';
+import { api, seg } from './api.js';
+import { createSeqGuard } from './seq.js';
+import { $, announce, askConfirm, clearFormError, el, formatMoney, showFormError, singleFlight, statusChip } from './dom.js';
 
 const BASE = '/admin/imports/harvest';
 const PAGE_SIZE = 25;
@@ -136,36 +137,61 @@ function wireImportTabs() {
     }
 }
 
+let optionsController = null;
+let optionsSeq = 0;
+
 async function loadOptions(force = false) {
     if (optionsLoaded && !force) return;
-    const [users, customers, categories] = await Promise.all([
-        api.get('/users'),
-        api.get('/customers'),
-        api.get('/categories'),
-    ]);
-    const projects = [];
-    const tasks = [];
-    for (const customer of customers.customers || []) {
-        const list = await api.get(`/customers/${customer.id}/projects`);
-        for (const project of list.projects || []) {
-            projects.push({ ...project, customer_id: customer.id, customer_name: customer.name });
-            const taskList = await api.get(`/customers/${customer.id}/projects/${project.code}/tasks`);
-            for (const task of taskList.tasks || []) {
-                tasks.push({
-                    ...task, customer_id: customer.id, customer_name: customer.name,
-                    project_code: project.code, project_name: project.name,
-                });
-            }
-        }
+    const seq = ++optionsSeq;
+    optionsController?.abort();
+    if (force) optionsLoaded = false;
+    const controller = new AbortController();
+    optionsController = controller;
+    const signal = controller.signal;
+    try {
+        const [users, customers, categories] = await Promise.all([
+            api.get('/users', { signal }),
+            api.get('/customers', { signal }),
+            api.get('/categories', { signal }),
+        ]);
+        // Customer fan-out is parallel too: a slow batch open must not serialize
+        // one request per customer/project (#579). Promise.all preserves the
+        // source order, so the mapping dropdowns keep their deterministic rows.
+        const byCustomer = await Promise.all((customers.customers || []).map(async (customer) => {
+            const list = await api.get(`/customers/${seg(customer.id)}/projects`, { signal });
+            const rows = await Promise.all((list.projects || []).map(async (project) => {
+                const taskList = await api.get(
+                    `/customers/${seg(customer.id)}/projects/${seg(project.code)}/tasks`,
+                    { signal },
+                );
+                return {
+                    project: { ...project, customer_id: customer.id, customer_name: customer.name },
+                    tasks: (taskList.tasks || []).map((task) => ({
+                        ...task, customer_id: customer.id, customer_name: customer.name,
+                        project_code: project.code, project_name: project.name,
+                    })),
+                };
+            }));
+            return {
+                projects: rows.map((row) => row.project),
+                tasks: rows.flatMap((row) => row.tasks),
+            };
+        }));
+        if (signal.aborted || seq !== optionsSeq) return;
+        options = {
+            users: users.users || [],
+            customers: customers.customers || [],
+            categories: categories.categories || [],
+            projects: byCustomer.flatMap((row) => row.projects),
+            tasks: byCustomer.flatMap((row) => row.tasks),
+        };
+        optionsLoaded = true;
+    } catch (err) {
+        if (err?.name === 'AbortError') return;
+        throw err;
+    } finally {
+        if (optionsController === controller) optionsController = null;
     }
-    options = {
-        users: users.users || [],
-        customers: customers.customers || [],
-        categories: categories.categories || [],
-        projects,
-        tasks,
-    };
-    optionsLoaded = true;
 }
 
 function selectControl(id, value, choices, onChange) {
@@ -628,7 +654,7 @@ function renderInvoices(host, preview) {
         const defaults = invoiceDefaults(row);
         const pdf = el('a', {
             attrs: {
-                href: `${BASE}/${currentBatch.id}/invoices/${row.pdf_sha256}/pdf`,
+                href: `${BASE}/${seg(currentBatch.id)}/invoices/${seg(row.pdf_sha256)}/pdf`,
                 target: '_blank', rel: 'noopener',
             },
             text: 'Original PDF',
@@ -707,37 +733,45 @@ export async function refreshImports() {
 }
 
 export async function newBatch() {
-    clearError();
-    try {
-        await loadOptions(true);
-        const batch = await api.post(BASE, { namespace: 'harvest' });
-        renderBatch(batch);
-        resetPreview();
-        $('import-mapping').textContent = '';
-        $('import-ready').textContent =
-            `Draft created. Upload the ${SOURCE_TABS[importSource].label.toLowerCase()} source.`;
-        await refreshImports();
-    } catch (err) {
-        showError(err);
-    }
+    return singleFlight($('import-new'), async () => {
+        clearError();
+        try {
+            previewSeq();
+            await loadOptions(true);
+            previewSeq();
+            const batch = await api.post(BASE, { namespace: 'harvest' });
+            renderBatch(batch);
+            resetPreview();
+            $('import-mapping').textContent = '';
+            $('import-ready').textContent =
+                `Draft created. Upload the ${SOURCE_TABS[importSource].label.toLowerCase()} source.`;
+            await refreshImports();
+        } catch (err) {
+            showError(err);
+        }
+    });
 }
 
 export async function openBatch(id) {
-    clearError();
-    resetPreview();
-    $('import-commit').disabled = true;
-    try {
-        await loadOptions(true);
-        renderBatch(await api.get(`${BASE}/${id}`));
-        const staged = ['time', 'expenses', 'invoices'].filter((kind) => currentBatch.files?.[kind]);
-        if (staged.length && !staged.includes(importSource)) setImportSource(staged[0]);
-        $('import-ready').textContent = 'Batch loaded. Recompute the preview after any change.';
-        if (currentBatch.files && Object.values(currentBatch.files).some(Boolean)) {
-            await previewBatch();
+    return singleFlight($('import-new'), async () => {
+        clearError();
+        resetPreview();
+        $('import-commit').disabled = true;
+        try {
+            previewSeq();
+            await loadOptions(true);
+            previewSeq();
+            renderBatch(await api.get(`${BASE}/${seg(id)}`));
+            const staged = ['time', 'expenses', 'invoices'].filter((kind) => currentBatch.files?.[kind]);
+            if (staged.length && !staged.includes(importSource)) setImportSource(staged[0]);
+            $('import-ready').textContent = 'Batch loaded. Recompute the preview after any change.';
+            if (currentBatch.files && Object.values(currentBatch.files).some(Boolean)) {
+                await previewBatch();
+            }
+        } catch (err) {
+            showError(err);
         }
-    } catch (err) {
-        showError(err);
-    }
+    });
 }
 
 async function upload(kind) {
@@ -752,7 +786,7 @@ async function upload(kind) {
     clearError();
     $('import-status').textContent = `Uploading ${file.name}...`;
     try {
-        const batch = await api.upload(`${BASE}/${id}/files/${kind}`, file,
+        const batch = await api.upload(`${BASE}/${seg(id)}/files/${seg(kind)}`, file,
             kind === 'invoices' ? 'application/zip' : 'text/csv');
         renderBatch(batch);
         $('import-status').textContent = `Staged ${file.name} (${file.size} bytes).`;
@@ -766,17 +800,19 @@ async function upload(kind) {
 async function saveMapping() {
     const id = batchId();
     if (!id) return;
-    clearError();
-    try {
-        await loadOptions(true);
-        serializeChoices();
-        renderBatch(await api.put(`${BASE}/${id}/review`, draft));
-        $('import-ready').textContent = 'Mapping saved. Recompute the preview.';
-        $('import-commit').disabled = true;
-        announce('Mapping saved.');
-    } catch (err) {
-        showError(err);
-    }
+    return singleFlight($('import-save'), async () => {
+        clearError();
+        try {
+            await loadOptions(true);
+            serializeChoices();
+            renderBatch(await api.put(`${BASE}/${seg(id)}/review`, draft));
+            $('import-ready').textContent = 'Mapping saved. Recompute the preview.';
+            $('import-commit').disabled = true;
+            announce('Mapping saved.');
+        } catch (err) {
+            showError(err);
+        }
+    });
 }
 
 function invoiceLinkOptions(preview) {
@@ -855,7 +891,7 @@ function renderRows() {
         const issues = (row.issues || []).length;
         const link = source === 'invoice' ? el('a', {
             attrs: {
-                href: `${BASE}/${currentBatch.id}/invoices/${row.pdf_sha256}/pdf`,
+                href: `${BASE}/${seg(currentBatch.id)}/invoices/${seg(row.pdf_sha256)}/pdf`,
                 target: '_blank', rel: 'noopener',
             },
             text: 'PDF',
@@ -928,27 +964,37 @@ function renderPreview(preview) {
     renderMapping(preview);
 }
 
+const previewSeq = createSeqGuard();
+
 async function previewBatch() {
     const id = batchId();
     if (!id) return;
-    clearError();
-    try {
-        await loadOptions(true);
-        serializeChoices();
-        renderBatch(await api.put(`${BASE}/${id}/review`, draft));
-        const sent = JSON.stringify(draft);
-        renderPreview(await api.post(`${BASE}/${id}/preview`));
-        // Rendering the mapping fills defaults from the PDF suggestions (and
-        // from the preview's own source rows). Persist them and recompute once
-        // so a single Preview click also reflects the prefilled invoice cards.
-        if (JSON.stringify(draft) !== sent) {
-            renderBatch(await api.put(`${BASE}/${id}/review`, draft));
-            renderPreview(await api.post(`${BASE}/${id}/preview`));
+    return singleFlight($('import-preview'), async () => {
+        const isCurrent = previewSeq();
+        clearError();
+        try {
+            await loadOptions(true);
+            if (!isCurrent()) return;
+            serializeChoices();
+            renderBatch(await api.put(`${BASE}/${seg(id)}/review`, draft));
+            if (!isCurrent()) return;
+            const sent = JSON.stringify(draft);
+            renderPreview(await api.post(`${BASE}/${seg(id)}/preview`));
+            // Rendering the mapping fills defaults from the PDF suggestions (and
+            // from the preview's own source rows). Persist them and recompute once
+            // so a single Preview click also reflects the prefilled invoice cards.
+            if (JSON.stringify(draft) !== sent) {
+                renderBatch(await api.put(`${BASE}/${seg(id)}/review`, draft));
+                if (!isCurrent()) return;
+                renderPreview(await api.post(`${BASE}/${seg(id)}/preview`));
+            }
+            if (!isCurrent()) return;
+            announce('Preview computed.');
+        } catch (err) {
+            if (!isCurrent()) return;
+            showError(err);
         }
-        announce('Preview computed.');
-    } catch (err) {
-        showError(err);
-    }
+    });
 }
 
 function resetPreview() {
@@ -968,7 +1014,7 @@ async function commitBatch() {
     $('import-commit').disabled = true;
     clearError();
     try {
-        const outcome = await api.post(`${BASE}/${id}/commit`, { revision: currentPreview.revision });
+        const outcome = await api.post(`${BASE}/${seg(id)}/commit`, { revision: currentPreview.revision });
         $('import-ready').textContent =
             `Committed ${outcome.entries.length} entr(ies), ${outcome.expenses.length} expense(s), ${outcome.invoices.length} invoice(s).`;
         announce('Import committed.');
@@ -996,7 +1042,7 @@ async function discardBatch() {
     ))) return;
     clearError();
     try {
-        await api.del(`${BASE}/${id}`);
+        await api.del(`${BASE}/${seg(id)}`);
         currentBatch = null;
         draft = null;
         resetPreview();

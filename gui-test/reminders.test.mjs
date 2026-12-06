@@ -36,6 +36,25 @@ test('openReminders loads the saved schedule and shows the weekday for weekly', 
     dom.window.close();
 });
 
+test('saveReminders disables #reminders-save while the PUT is in flight', async () => {
+    const { dom } = boot();
+    await dom.window.h.openReminders();
+    dom.window.document.getElementById('reminders-mode').value = 'daily';
+    let release;
+    dom.window.h.api.put = () => new Promise((resolve) => { release = resolve; });
+    const pending = dom.window.h.saveReminders();
+    await Promise.resolve();
+    const button = dom.window.document.getElementById('reminders-save');
+    assert.ok(button, 'the stable save id exists');
+    assert.equal(button.disabled, true);
+    assert.equal(button.dataset.busy, '1');
+    release({});
+    await pending;
+    assert.equal(button.disabled, false);
+    assert.equal(button.dataset.busy, undefined);
+    dom.window.close();
+});
+
 test('saveReminders sends daily without a weekday', async () => {
     const { dom, calls } = boot();
     await dom.window.h.openReminders();

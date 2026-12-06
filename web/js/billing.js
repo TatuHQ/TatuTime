@@ -2,7 +2,7 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api, fetchAll } from './api.js';
+import { api, fetchAll, seg, queryString } from './api.js';
 import { $, addDays, announce, askConfirm, askPrompt, clearFormError, el, formatMoney, isoDate, mondayOf, rowAction, showFormError, singleFlight, statusChip } from './dom.js';
 import { parseHundredths, refreshInvoices } from './invoices.js';
 import { pdfDeadline, renderPdfDocument } from './pdf.js';
@@ -166,10 +166,10 @@ export async function iwLoadProjects() {
     return;
   }
   const [cust, entries, invoices] = await Promise.all([
-    api.get(`/customers/${cid}`),
+    api.get(`/customers/${seg(cid)}`),
     // #334: the period's entries may be several pages; the unbilled totals the
     // wizard offers must not depend on which page came first.
-    fetchAll(`/entries?from=${iw.from}&to=${iw.to}`, 'entries'),
+    fetchAll(`/entries?${queryString({ from: iw.from, to: iw.to })}`, 'entries'),
     api.get('/invoices'),
   ]);
   const billed = new Set();
@@ -182,7 +182,7 @@ export async function iwLoadProjects() {
     const k = e.project_code;
     unbilledBy.set(k, (unbilledBy.get(k) || 0) + Math.round(Number(e.hours) * 100));
   }
-  const projects = (await api.get(`/customers/${cid}/projects`)).projects || [];
+  const projects = (await api.get(`/customers/${seg(cid)}/projects`)).projects || [];
   let shown = 0;
   for (const p of projects) {
     if (p.active === false) continue;
@@ -427,7 +427,7 @@ export async function refreshCatalog() {
         on: {
           click: async () => {
             try {
-              await api.put(`/admin/item-types/${it.id}`, {
+              await api.put(`/admin/item-types/${seg(it.id)}`, {
                 name: it.name, kind: it.kind, description: it.description || '',
                 default_price_minor: it.default_price_minor, currency: it.currency,
                 active: !it.active,
@@ -446,7 +446,7 @@ export async function refreshCatalog() {
           click: async () => {
             if (!(await askConfirm(`Delete catalog item "${it.name}"? Existing invoice lines keep their snapshot.`))) return;
             try {
-              await api.del(`/admin/item-types/${it.id}`);
+              await api.del(`/admin/item-types/${seg(it.id)}`);
               announce('Item deleted.');
               await refreshCatalog();
             } catch (err) {
@@ -490,7 +490,7 @@ async function saveCatalogItemBody() {
     active: true,
   };
   try {
-    if (id) await api.put(`/admin/item-types/${id}`, body);
+    if (id) await api.put(`/admin/item-types/${seg(id)}`, body);
     else await api.post('/admin/item-types', body);
     announce(id ? 'Catalog item updated.' : 'Catalog item added.');
     $('item-id').value = '';
@@ -567,7 +567,7 @@ export async function retAdd(r) {
     return;
   }
   try {
-    const out = await api.post(`/retainers/${r.id}/credit`, {
+    const out = await api.post(`/retainers/${seg(r.id)}/credit`, {
       amount_minor: minor, reason: '', idempotency_key: crypto.randomUUID(),
     });
     announce(`Retainer credited. Balance: ${r.currency} ${formatMoney(out.balance_minor)}.`);
@@ -591,7 +591,7 @@ export async function retDraw(r) {
     return;
   }
   try {
-    await api.post(`/retainers/${r.id}/draw`, {
+    await api.post(`/retainers/${seg(r.id)}/draw`, {
       amount_minor: minor, reason, idempotency_key: crypto.randomUUID(),
     });
     announce('Draw recorded against the retainer (this is not an invoice payment).');
@@ -604,7 +604,7 @@ export async function retDraw(r) {
 export async function retClose(r) {
   if (!(await askConfirm(`Close the retainer for ${customerName(r.customer_id)} / ${r.project_code}? History stays readable; funds can no longer be added or drawn.`))) return;
   try {
-    await api.post(`/retainers/${r.id}`, {});
+    await api.post(`/retainers/${seg(r.id)}`, {});
     announce('Retainer closed.');
     await refreshRetainers();
   } catch (err) {
@@ -614,7 +614,7 @@ export async function retClose(r) {
 
 export async function retShow(id) {
   try {
-    const d = await api.get(`/retainers/${id}`);
+    const d = await api.get(`/retainers/${seg(id)}`);
     const ret = d.retainer;
     $('ret-detail').hidden = false;
     $('ret-detail-title').textContent =
@@ -734,7 +734,7 @@ async function addRecurringBody() {
 
 export async function toggleSchedule(scd) {
   try {
-    const next = await api.put(`/schedules/${scd.id}`, { active: scd.active === false });
+    const next = await api.put(`/schedules/${seg(scd.id)}`, { active: scd.active === false });
     announce(next.active ? 'Schedule resumed.' : 'Schedule paused.');
     await refreshSchedules();
   } catch (err) {
@@ -745,7 +745,7 @@ export async function toggleSchedule(scd) {
 export async function removeSchedule(scd) {
   if (!(await askConfirm(`Delete the ${scd.cadence} schedule for ${customerName(scd.customer_id)}? Already-generated drafts are unaffected.`))) return;
   try {
-    await api.del(`/schedules/${scd.id}`);
+    await api.del(`/schedules/${seg(scd.id)}`);
     announce('Schedule deleted.');
     await refreshSchedules();
   } catch (err) {

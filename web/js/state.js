@@ -2,7 +2,7 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api } from './api.js';
+import { api, seg } from './api.js';
 import { announce, fillSelect } from './dom.js';
 
 // ----------------------------------------------------------------- cache ---
@@ -30,7 +30,7 @@ export async function loadCustomers() {
 }
 
 export async function loadProjects(customerId) {
-  const data = await api.get(`/customers/${customerId}/projects`);
+  const data = await api.get(`/customers/${seg(customerId)}/projects`);
   state.projectsByCustomer[customerId] = data.projects || [];
   return state.projectsByCustomer[customerId];
 }
@@ -106,7 +106,7 @@ export async function fillTaskSelect(select, customerId, projectCode, selectedCo
   const opts = [{ value: '', text: projectCode ? 'None' : 'Choose a project first…' }];
   if (customerId && projectCode) {
     const data = await api.get(
-      `/customers/${customerId}/projects/${encodeURIComponent(projectCode)}/tasks`,
+      `/customers/${seg(customerId)}/projects/${seg(projectCode)}/tasks`,
     );
     if (select.__taskSequence !== sequence) return;
     for (const t of data.tasks || []) {

@@ -2,11 +2,12 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api } from './api.js';
+import { api, seg } from './api.js';
 import { showAuth } from './auth.js';
 import { refreshCatalog } from './billing.js';
 import { refreshImports } from './imports.js';
 import { $, announce, askConfirm, clearFormError, el, fillSelect, formatMoney, iconActionsCell, showFormError, singleFlight, statusChip } from './dom.js';
+import { createSeqGuard } from './seq.js';
 import { state } from './state.js';
 
 // --------------------------------------------------------------- settings --
@@ -18,11 +19,15 @@ export let passwordDialogGeneration = 0;
 export let passwordSaving = false;
 export let passwordReturnFocus = null;
 
+const beginUsersRefresh = createSeqGuard();
+
 export async function refreshUsers() {
+  const isCurrent = beginUsersRefresh();
   if ($('settings-tab-users').hidden) return;
   $('user-list-status').textContent = 'Loading users...';
   try {
     const data = await api.get('/users');
+    if (!isCurrent()) return;
     managedUsers = data.users || [];
     renderUsers();
   } catch (err) {
@@ -132,7 +137,7 @@ export async function saveUser(evt) {
     body.cost_rate_minor = userRateMinor($('user-cost-rate').value);
     userSaving = true;
     $('user-save').disabled = true;
-    if (id) await api.put(`/users/${id}`, body);
+    if (id) await api.put(`/users/${seg(id)}`, body);
     else await api.post('/users', body);
     announce(id ? 'User updated.' : 'User added.');
     if (generation === userDialogGeneration) closeUserForm();
@@ -147,7 +152,7 @@ export async function saveUser(evt) {
 
 export async function toggleUserActive(id, active) {
   try {
-    await api.put(`/users/${id}`, { active });
+    await api.put(`/users/${seg(id)}`, { active });
     await refreshUsers();
     announce(active ? 'User activated.' : 'User deactivated.');
   } catch (err) {
@@ -191,7 +196,7 @@ export async function saveUserPassword(event) {
   try {
     passwordSaving = true;
     $('user-password-form').querySelector('[type="submit"]').disabled = true;
-    await api.put(`/users/${id}/password`, { password: value });
+    await api.put(`/users/${seg(id)}/password`, { password: value });
     if (generation === passwordDialogGeneration) closeUserPassword();
     announce('Password changed; existing sessions were revoked.');
   } catch (err) {
@@ -205,7 +210,7 @@ export async function saveUserPassword(event) {
 export async function deleteUser(user) {
   if (!await askConfirm(`Delete ${user.name}? This is permanent and cannot be undone.`)) return;
   try {
-    await api.del(`/users/${user.id}`);
+    await api.del(`/users/${seg(user.id)}`);
     await refreshUsers();
     announce(`${user.name} was deleted.`);
   } catch (err) {
@@ -1371,7 +1376,7 @@ export async function addSecret(evt) {
   clearFormError($('secret-error'));
   const key = $('secret-key').value.trim();
   try {
-    await api.put(`/admin/secrets/${encodeURIComponent(key)}`, { value: $('secret-value').value });
+    await api.put(`/admin/secrets/${seg(key)}`, { value: $('secret-value').value });
     $('secret-key').value = '';
     $('secret-value').value = '';
     announce('Secret saved.');
@@ -1384,7 +1389,7 @@ export async function addSecret(evt) {
 export async function deleteSecret(key) {
   if (!(await askConfirm(`Delete secret "${key}"?`))) return;
   try {
-    await api.del(`/admin/secrets/${encodeURIComponent(key)}`);
+    await api.del(`/admin/secrets/${seg(key)}`);
     await refreshSettings();
     announce('Secret deleted.');
   } catch (err) {

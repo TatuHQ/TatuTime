@@ -2,7 +2,7 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api, fetchAll } from './api.js';
+import { api, fetchAll, seg, queryString } from './api.js';
 import { $, announce, el, isoDate, panelRefresh, ubuntuIcon } from './dom.js';
 import { activateSeg } from './route.js';
 import { createSeqGuard } from './seq.js';
@@ -47,7 +47,7 @@ async function refreshTimeCalBody() {
   $('cal-label').textContent = monthName(month);
   // #334: the month is one query but may be several pages — follow the cursor
   // so a busy month never renders a partial grid.
-  const { rows: entries } = await fetchAll(`/entries?from=${monthStart}&to=${monthEnd}`, 'entries');
+  const { rows: entries } = await fetchAll(`/entries?${queryString({ from: monthStart, to: monthEnd })}`, 'entries');
   if (!isCalCurrent()) return; // #188: a newer month change superseded this
   const byDate = new Map();
   let totalHundredths = 0;
@@ -134,7 +134,7 @@ async function refreshTimeCalBody() {
 export async function refreshCalendar(date) {
   let events = [];
   try {
-    const data = await api.get(`/calendar/events?from=${date}&to=${date}`);
+    const data = await api.get(`/calendar/events?${queryString({ from: date, to: date })}`);
     events = data.events || [];
     $('calendar-section').hidden = false;
   } catch {

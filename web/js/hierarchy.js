@@ -2,7 +2,7 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api } from './api.js';
+import { api, seg } from './api.js';
 import { iw } from './billing.js';
 import { refreshPanel, switchTab } from './boot.js';
 import { $, announce, askAlert, askConfirm, clearFormError, el, fillSelect, formatMoney, iconActionsCell, panelRefresh, showFormError, singleFlight, statusChip } from './dom.js';
@@ -441,7 +441,7 @@ async function saveCustomerBody() {
     payment_details: hasPay ? { ...pay, rails } : null,
   };
   try {
-    if (id) await api.put(`/customers/${id}`, body);
+    if (id) await api.put(`/customers/${seg(id)}`, body);
     else await api.post('/customers', body);
     await loadCustomers();
     await refreshCustomerTable();
@@ -470,7 +470,7 @@ export function cancelCustomerEdit() {
 export async function removeCustomer(c) {
   if (!(await askConfirm(`Delete customer "${c.name}"?`))) return;
   try {
-    await api.del(`/customers/${c.id}`);
+    await api.del(`/customers/${seg(c.id)}`);
     await loadCustomers();
     await refreshCustomerTable();
     await refreshCustomerPickers();
@@ -507,12 +507,19 @@ export function updateHierarchyActions() {
     ? `${customerName(state.tasksCustomer)} / ${state.tasksProject}` : '';
 }
 
+function customerOption(customer) {
+  return {
+    value: customer.id,
+    text: customer.active !== false ? customer.name : `${customer.name} (inactive)`,
+  };
+}
+
 // Populate a hierarchy filter select with customers (#182). The placeholder
 // text differs per section ("All customers" vs "Choose a customer…").
 export function fillHierarchyFilter(select, selectedId, placeholder) {
   fillSelect(select, [
     { value: '', text: placeholder },
-    ...state.customers.map((c) => ({ value: c.id, text: c.active !== false ? c.name : `${c.name} (inactive)`, selected: c.id === selectedId })),
+    ...state.customers.map((c) => ({ ...customerOption(c), selected: c.id === selectedId })),
   ]);
   select.value = selectedId || '';
 }
@@ -621,10 +628,7 @@ export function fillParentCustomers(select, selectedId) {
     { value: '', text: 'Choose a customer...' },
     ...state.customers
       .filter((customer) => customer.active !== false || customer.id === selectedId)
-      .map((customer) => ({
-        value: customer.id,
-        text: customer.active !== false ? customer.name : `${customer.name} (inactive)`,
-      })),
+      .map(customerOption),
   ]);
   select.value = selectedId || '';
 }
@@ -688,8 +692,8 @@ export async function saveProject(evt) {
     active: $('project-active').checked,
   };
   try {
-    if (original) await api.put(`/customers/${cid}/projects/${encodeURIComponent(original)}`, body);
-    else await api.post(`/customers/${cid}/projects`, body);
+    if (original) await api.put(`/customers/${seg(cid)}/projects/${seg(original)}`, body);
+    else await api.post(`/customers/${seg(cid)}/projects`, body);
     // #532: a save can rename, retire or reactivate a project, so this customer's
     // cached list is stale — drop it the way removeCustomer drops the entry for
     // a deleted customer, otherwise pickers and the day/week labels keep
@@ -728,7 +732,7 @@ export function cancelProjectEdit() {
 export async function removeProject(cid, p) {
   if (!(await askConfirm(`Delete project ${p.code}?`))) return;
   try {
-    await api.del(`/customers/${cid}/projects/${encodeURIComponent(p.code)}`);
+    await api.del(`/customers/${seg(cid)}/projects/${seg(p.code)}`);
     // #532: drop this customer's cached project list so the deleted project
     // cannot linger in a picker or a day/week label even when the table
     // render below is superseded by a newer one (see removeCustomer).
@@ -775,23 +779,25 @@ export async function refreshTaskTable() {
   // Projects belong to a customer, so concrete choices only exist once one is
   // picked; with "all customers" the pick rests on "All projects".
   const projects = state.tasksCustomer ? await loadProjects(state.tasksCustomer) : [];
+  if (!isTaskCurrent()) return;
   fillSelect(projSel, [
     { value: '', text: 'All projects' },
     ...projects.map((p) => ({ value: p.code, text: p.code, selected: p.code === state.tasksProject })),
   ]);
   projSel.disabled = false;
   projSel.value = state.tasksProject || '';
-  if (!isTaskCurrent()) return; // #219
   updateHierarchyActions();
 
   const cids = state.tasksCustomer ? [state.tasksCustomer] : state.customers.map((c) => c.id);
   const allTasks = [];
   for (const cid of cids) {
+    if (!isTaskCurrent()) return;
     for (const p of await loadProjects(cid)) {
       if (state.tasksProject && p.code !== state.tasksProject) continue;
       const data = await api.get(
-        `/customers/${cid}/projects/${encodeURIComponent(p.code)}/tasks`,
+        `/customers/${seg(cid)}/projects/${seg(p.code)}/tasks`,
       );
+      if (!isTaskCurrent()) return;
       for (const t of data.tasks || []) {
         // A row must know its own parents whatever the filter says (#182).
         allTasks.push({
@@ -899,9 +905,9 @@ export async function saveTask(evt) {
   }
   const code = $('task-code').value.trim().toUpperCase();
   const body = { code, name: $('task-name').value.trim(), active: $('task-active').checked };
-  const base = `/customers/${cid}/projects/${encodeURIComponent(pcode)}/tasks`;
+  const base = `/customers/${seg(cid)}/projects/${seg(pcode)}/tasks`;
   try {
-    if (original) await api.put(`${base}/${encodeURIComponent(original)}`, body);
+    if (original) await api.put(`${base}/${seg(original)}`, body);
     else await api.post(base, body);
     // #182: land the filters on whatever the dialog actually saved.
     state.tasksCustomer = cid;
@@ -920,7 +926,7 @@ export async function removeTask(t) {
   const pcode = t.project_code;
   try {
     await api.del(
-      `/customers/${cid}/projects/${encodeURIComponent(pcode)}/tasks/${encodeURIComponent(t.code)}`,
+      `/customers/${seg(cid)}/projects/${seg(pcode)}/tasks/${seg(t.code)}`,
     );
     await refreshTaskTable();
     announce('Task deleted.');

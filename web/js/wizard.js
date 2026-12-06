@@ -2,7 +2,7 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api } from './api.js';
+import { api, seg } from './api.js';
 import { $, announce, clearFormError, fillSelect, showDialog, showFormError, singleFlight } from './dom.js';
 import { refreshCustomerPickers, refreshCustomerTable } from './hierarchy.js';
 import { fillProjectSelect, loadCustomers, state } from './state.js';
@@ -140,7 +140,7 @@ export async function wizCreateProject() {
     return;
   }
   try {
-    WIZ.project = await api.post(`/customers/${c.id}/projects`, {
+    WIZ.project = await api.post(`/customers/${seg(c.id)}/projects`, {
       code,
       name: $('wz-project-name').value.trim(),
       currency: $('wz-project-currency').value.trim().toUpperCase(),

@@ -2,7 +2,7 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api, fetchAll } from './api.js';
+import { api, fetchAll, queryString, seg } from './api.js';
 import { refreshCalendar } from './calendar.js';
 import { $, addDays, announce, askAlert, askConfirm, askPrompt, clearFormError, el, isoDate, mondayOf, panelRefresh, rowAction, showFormError, statusChip, ubuntuIcon } from './dom.js';
 import { focusInvoice } from './invoices.js';
@@ -61,7 +61,7 @@ export async function refreshWeekStrip() {
   const end = addDays(start, 6);
   let entries = [];
   try {
-    entries = (await fetchAll(`/entries?from=${start}&to=${end}`, 'entries')).rows;
+    entries = (await fetchAll(`/entries?${queryString({ from: start, to: end })}`, 'entries')).rows;
   } catch {
     if (isCurrent()) $('week-strip').textContent = '';
     return;
@@ -148,7 +148,7 @@ async function taskNamesFor(rows) {
     projects.add(key);
     try {
       const data = await api.get(
-        `/customers/${entry.customer_id}/projects/${encodeURIComponent(entry.project_code)}/tasks`,
+        `/customers/${seg(entry.customer_id)}/projects/${seg(entry.project_code)}/tasks`,
       );
       for (const task of data.tasks || []) {
         names.set(`${key}|${task.code}`, task.name || task.code);
@@ -166,7 +166,7 @@ async function refreshDayBody() {
   const isDayCurrent = daySeq();
   setDayLabel();
   // #334: every page of the day, not just the first one.
-  const { rows } = await fetchAll(`/entries?date=${encodeURIComponent(date)}`, 'entries');
+  const { rows } = await fetchAll(`/entries?${queryString({ date })}`, 'entries');
   if (!isDayCurrent()) return; // #188: a newer navigation superseded this
   rows.sort(byCreatedAt); // the diary's own order — see byCreatedAt
   // #108: rows carry a lock indicator when the entry sits on an issued
@@ -255,7 +255,7 @@ export async function copyPreviousDay(ago = 1) {
   list.textContent = '';
   let rows = [];
   try {
-    rows = (await fetchAll(`/entries?date=${prev}`, 'entries')).rows;
+    rows = (await fetchAll(`/entries?${queryString({ date: prev })}`, 'entries')).rows;
     // Which entry represents a project line here decides which task_code is
     // offered for the copy (#12), so the order is the records' own, not a
     // page's (#334).
@@ -413,7 +413,7 @@ export async function removeEntry(e) {
   const label = `${e.hours}h on ${e.project_code}`;
   if (!(await askConfirm(`Delete this entry (${label})? This cannot be undone.`))) return;
   try {
-    await api.del(`/entries/${e.id}`);
+    await api.del(`/entries/${seg(e.id)}`);
     announce(`Deleted ${label}.`);
     await refreshDay();
   } catch (err) {
@@ -452,7 +452,7 @@ export async function saveEntry(evt) {
   saveButton.setAttribute('aria-busy', 'true');
   try {
     if (id) {
-      await api.put(`/entries/${id}`, body);
+      await api.put(`/entries/${seg(id)}`, body);
       announce('Entry updated.');
     } else {
       await api.post('/entries', body);
@@ -573,7 +573,7 @@ async function refreshWeekBody() {
   const today = isoDate(new Date());
   $('week-label').textContent = `${weekShort(start)} – ${weekShort(end)} ${end.slice(0, 4)}`;
 
-  const { rows: entries } = await fetchAll(`/entries?from=${start}&to=${end}`, 'entries');
+  const { rows: entries } = await fetchAll(`/entries?${queryString({ from: start, to: end })}`, 'entries');
   // Rows of the week grid appear in the order their lines were first recorded
   // (#334: the page order is `(date, id)`, which is not that order).
   entries.sort(byCreatedAt);
@@ -795,11 +795,11 @@ export async function commitCell(input) {
         input.value = was;
         return;
       }
-      for (const id of ids) await api.del(`/entries/${id}`);
+      for (const id of ids) await api.del(`/entries/${seg(id)}`);
       announce(`Deleted ${label}.`);
     } else if (ids.length === 1) {
-      const existing = await api.get(`/entries/${ids[0]}`);
-      await api.put(`/entries/${ids[0]}`, {
+      const existing = await api.get(`/entries/${seg(ids[0])}`);
+      await api.put(`/entries/${seg(ids[0])}`, {
         date,
         customer_id: customerId,
         project_code: projectCode,
@@ -817,8 +817,8 @@ export async function commitCell(input) {
         input.value = was;
         return;
       }
-      const existing = await api.get(`/entries/${ids[0]}`);
-      await api.put(`/entries/${ids[0]}`, {
+      const existing = await api.get(`/entries/${seg(ids[0])}`);
+      await api.put(`/entries/${seg(ids[0])}`, {
         date,
         customer_id: customerId,
         project_code: projectCode,
@@ -827,7 +827,7 @@ export async function commitCell(input) {
         note: existing.note || '',
         billable: existing.billable !== false,
       });
-      for (const id of ids.slice(1)) await api.del(`/entries/${id}`);
+      for (const id of ids.slice(1)) await api.del(`/entries/${seg(id)}`);
       announce(`Merged ${projectCode} on ${date} to ${raw}h.`);
     } else {
       await api.post('/entries', {
@@ -973,7 +973,7 @@ export async function saveWeekRow(evt) {
 // read-only — the note is shown, not edited, matching the cell's lock.
 export async function editCellNote(id, isLocked) {
   try {
-    const e = await api.get(`/entries/${id}`);
+    const e = await api.get(`/entries/${seg(id)}`);
     if (isLocked) {
       await askAlert(
         e.note
@@ -987,7 +987,7 @@ export async function editCellNote(id, isLocked) {
       announce('Note unchanged.');
       return;
     }
-    await api.put(`/entries/${id}`, {
+    await api.put(`/entries/${seg(id)}`, {
       date: e.date,
       customer_id: e.customer_id,
       project_code: e.project_code,
@@ -1008,7 +1008,7 @@ export async function copyLastWeek(weeksAgo = 1) {
   const start = addDays(targetWeek, -7 * weeksAgo);
   const end = addDays(start, 6);
   try {
-    const { rows } = await fetchAll(`/entries?from=${start}&to=${end}`, 'entries');
+    const { rows } = await fetchAll(`/entries?${queryString({ from: start, to: end })}`, 'entries');
     // One row per project line, first-recorded wins (#334: the page order is
     // `(date, id)`, so the choice is restored here rather than left to the
     // cursor).
@@ -1035,7 +1035,7 @@ export async function copyLastWeek(weeksAgo = 1) {
 }
 
 export async function jumpToEntry(entryId) {
-  const e = await api.get(`/entries/${entryId}`);
+  const e = await api.get(`/entries/${seg(entryId)}`);
   showTimesheet('ts-day'); // suppressed — we await the refresh ourselves
   $('day-date').value = e.date;
   await refreshDay();
