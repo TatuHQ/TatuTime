@@ -11,7 +11,11 @@ use std::path::Path;
 
 /// Write `bytes` to `path` via `path.json.tmp`.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_atomic_with_tmp(path, &path.with_extension("json.tmp"), bytes)
+    let name = path
+        .file_name()
+        .map(|name| format!("{}.tmp", name.to_string_lossy()))
+        .unwrap_or_else(|| "state.tmp".to_string());
+    write_atomic_with_tmp(path, &path.with_file_name(name), bytes)
 }
 
 /// Write `bytes` through an explicit temp path. Store documents keep their
@@ -23,10 +27,22 @@ pub fn write_atomic_with_tmp(path: &Path, tmp: &Path, bytes: &[u8]) -> std::io::
     file.sync_all()?;
     drop(file);
     std::fs::rename(tmp, path)?;
+    // The rename is the commit point. Parent-directory fsync improves crash
+    // durability but failing the operation after the file is already in place
+    // would make callers retry a write that landed. Log it and keep success.
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
     {
-        std::fs::File::open(dir)?.sync_all()?;
+        match std::fs::File::open(dir) {
+            Ok(dir) => {
+                if let Err(err) = dir.sync_all() {
+                    tracing::warn!(error = %err, "state file parent fsync failed");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "could not open state file parent for fsync");
+            }
+        }
     }
     Ok(())
 }

@@ -579,11 +579,13 @@ impl SecretVault {
         }
         // The rename is durable only once the parent directory entry is synced
         // (#566, D35); the file itself was fsynced above.
+        // The rename is the commit point; a parent-dir fsync failure weakens
+        // crash durability but must not report a committed secret as failed.
         if let Some(dir) = self.path.parent()
             && !dir.as_os_str().is_empty()
-            && fs::File::open(dir).and_then(|dir| dir.sync_all()).is_err()
+            && let Err(err) = fs::File::open(dir).and_then(|dir| dir.sync_all())
         {
-            return Err(VaultError::Io);
+            tracing::warn!(error = %err, "vault parent fsync failed");
         }
         Ok(())
     }
