@@ -89,8 +89,8 @@ that still predate the rule.
 | **D37** | A provider push and its sync-ledger record are one operation: the record write is never fire-and-forget, and a failure stops or backs off the batch. | [invoicing-and-expenses](invoicing-and-expenses.md), #565 | review; #565 |
 | **D38** | CPU-bound parsing, decompression and PDF rendering run on the blocking pool, never a Tokio worker. This extends D5 from store I/O to CPU work. | [store-access](store-access.md), #563 | review; #563 |
 | **D39** | Size caps apply on every read path: archived bytes go through the capped helper, never a bare `fs::read`. | [storage-and-retention](storage-and-retention.md), #564 | review; #564 |
-| **D40** | In-process mutex poisoning has one policy: recover the guard through `mutex_ext` (caches, config, state maps). The store **writer** lock is the only fail-closed exception because a panic may have left a partial document; do not add another. | [coding-style](coding-style.md#in-process-locks), #572 | `mutex_ext` poison-recovery test |
-| **D41** | A function with many inputs takes a named parameter struct; do not add `#[allow(clippy::too_many_arguments)]`. | [coding-style](coding-style.md#parameter-structs), #572 | `cargo clippy -D warnings` |
+| **D40** | In-process mutex poisoning has one policy: recover the guard through `mutex_ext` (caches, config, state maps). The store **writer** lock is the only fail-closed exception because a panic may have left a partial document; do not add another. | [coding-style](coding-style.md#in-process-locks), #572 | `mutex_ext::tests::poisoned_mutex_and_rwlock_guards_are_recovered` |
+| **D41** | A function with many inputs takes a named parameter struct; do not add `#[allow(clippy::too_many_arguments)]`. | [coding-style](coding-style.md#parameter-structs), #572 | review; `rg too_many_arguments src` stays empty |
 
 ## Adding a feature
 
