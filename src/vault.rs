@@ -577,6 +577,14 @@ impl SecretVault {
             let _ = fs::remove_file(&tmp);
             return Err(VaultError::Io);
         }
+        // The rename is durable only once the parent directory entry is synced
+        // (#566, D35); the file itself was fsynced above.
+        if let Some(dir) = self.path.parent()
+            && !dir.as_os_str().is_empty()
+            && fs::File::open(dir).and_then(|dir| dir.sync_all()).is_err()
+        {
+            return Err(VaultError::Io);
+        }
         Ok(())
     }
 

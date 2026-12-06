@@ -37,6 +37,7 @@ pub mod revoke;
 mod router;
 pub mod scheduler;
 pub mod sso;
+pub mod state_file;
 pub mod store;
 pub mod template;
 mod time;
