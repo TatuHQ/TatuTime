@@ -458,7 +458,9 @@ impl SmtpConn {
     /// An SMTP reply is a short status line; anything this large is not one.
     const MAX_REPLY_BYTES: usize = 64 * 1024;
 
-    /// Reads SMTP replies until the final `NNN ` line; returns its code.
+    /// Reads SMTP replies until the final `NNN ` line; returns its code. A
+    /// reply must arrive within 30 seconds **total**; the per-read timeout is
+    /// reset by every byte, so the whole loop is bounded here (#571).
     fn read_reply(&mut self) -> Result<u16, EmailError> {
         use std::io::Read;
         // #571: the per-read socket timeout is reset by every byte. A hostile
@@ -470,6 +472,10 @@ impl SmtpConn {
         loop {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {
+                tracing::warn!(
+                    bytes = buf.len(),
+                    "SMTP reply exceeded the 30s total deadline"
+                );
                 return Err(EmailError::Transport("SMTP reply timed out".into()));
             }
             self.stream
@@ -702,8 +708,6 @@ fn build_mime_with_sender(msg: &EmailMessage, sender: Option<&str>) -> Result<St
     Ok(h)
 }
 
-/// The MIME type for an attachment, from the only hint storage keeps: the
-/// filename extension. Unknown types are opaque and download safely.
 /// RFC 5322 quoted-string escaping for a filename parameter (#568). Control
 /// characters are already refused by `guard_headers`; quotes and backslashes
 /// still break the parameter if left raw.
@@ -718,6 +722,8 @@ fn escape_filename(name: &str) -> String {
     escaped
 }
 
+/// The MIME type for an attachment, from the only hint storage keeps: the
+/// filename extension. Unknown types are opaque and download safely.
 fn attachment_content_type(name: &str) -> &'static str {
     let ext = name
         .rsplit_once('.')
