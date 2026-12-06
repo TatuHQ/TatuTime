@@ -527,8 +527,10 @@ export async function openProjectsFor(cid) {
   // behind in the Projects section would otherwise make the target look empty.
   state.projectsStatus = '';
   switchTab('tab-projects');
-  await loadCustomers();
-  await refreshProjectTable();
+  return refreshWithNotice('Projects', async () => {
+    await loadCustomers();
+    await refreshProjectTable();
+  });
 }
 
 export async function refreshProjectTable() {
@@ -755,8 +757,10 @@ export async function openTasksFor(cid, pcode) {
   // children, not a request to keep an unrelated status filter.
   state.tasksStatus = '';
   switchTab('tab-tasks');
-  await loadCustomers();
-  await refreshTaskTable();
+  return refreshWithNotice('Tasks', async () => {
+    await loadCustomers();
+    await refreshTaskTable();
+  });
 }
 
 export async function refreshTaskTable() {
@@ -925,47 +929,53 @@ export async function removeTask(t) {
   }
 }
 
+// A filter jump is a direct re-render, not a panelRefresh navigation. Surface
+// a failed load instead of leaving an unhandled rejection and stale rows.
+async function refreshWithNotice(label, run) {
+  try {
+    await run();
+    return true;
+  } catch (err) {
+    announce(`${label} could not refresh (${err?.message || String(err)}).`);
+    return false;
+  }
+}
+
 // #182: section filters. Changing/clearing a parent resets its children.
 $('customer-filter-active').addEventListener('change', async () => {
   state.customersStatus = $('customer-filter-active').value;
-  await refreshCustomerTable();
-  announce(state.customersStatus
+  if (await refreshWithNotice('Customers', refreshCustomerTable)) announce(state.customersStatus
     ? `Showing ${statusWord(state.customersStatus)} customers.`
     : 'Showing all customers.');
 });
 $('proj-filter-active').addEventListener('change', async () => {
   state.projectsStatus = $('proj-filter-active').value;
-  await refreshProjectTable();
-  announce(state.projectsStatus
+  if (await refreshWithNotice('Projects', refreshProjectTable)) announce(state.projectsStatus
     ? `Showing ${statusWord(state.projectsStatus)} projects.`
     : 'Showing all projects.');
 });
 $('task-filter-active').addEventListener('change', async () => {
   state.tasksStatus = $('task-filter-active').value;
-  await refreshTaskTable();
-  announce(state.tasksStatus
+  if (await refreshWithNotice('Tasks', refreshTaskTable)) announce(state.tasksStatus
     ? `Showing ${statusWord(state.tasksStatus)} tasks.`
     : 'Showing all tasks.');
 });
 $('proj-filter-customer').addEventListener('change', async () => {
   state.projectsFilter = $('proj-filter-customer').value || null;
-  await refreshProjectTable();
-  announce(state.projectsFilter
+  if (await refreshWithNotice('Projects', refreshProjectTable)) announce(state.projectsFilter
     ? `Projects filtered to ${customerName(state.projectsFilter)}.`
     : 'Showing projects for all customers.');
 });
 $('task-filter-customer').addEventListener('change', async () => {
   state.tasksCustomer = $('task-filter-customer').value || null;
   state.tasksProject = null; // dependent reset (#182)
-  await refreshTaskTable();
-  announce(state.tasksCustomer
+  if (await refreshWithNotice('Tasks', refreshTaskTable)) announce(state.tasksCustomer
     ? `Tasks for ${customerName(state.tasksCustomer)} — all projects.`
     : 'Tasks for all customers and projects.');
 });
 $('task-filter-project').addEventListener('change', async () => {
   state.tasksProject = $('task-filter-project').value || null;
-  await refreshTaskTable();
-  announce(state.tasksProject
+  if (await refreshWithNotice('Tasks', refreshTaskTable)) announce(state.tasksProject
     ? `Tasks for ${customerName(state.tasksCustomer)} / ${state.tasksProject}.`
     : state.tasksCustomer
       ? `All projects for ${customerName(state.tasksCustomer)}.`

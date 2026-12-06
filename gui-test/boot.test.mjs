@@ -25,7 +25,7 @@ renderPdfDocument = async (host) => { host.textContent = 'Rendered invoice'; ret
 ${prelude}
 window.bootTest = {
   dashRenderOverview, refreshInvoices, refreshCustomerPickers,
-  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip,
+  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip, refreshCategories, fetchRate, openProjectsFor, openTasksFor,
   refreshWeek, openWeekRowForm, saveWeekRow, fillProjectSelect, refreshTimeCal, calState,
   openInvoicePreview, closeInvoicePreview, showDeliveryRecord, formatTimelineStamp, startPdfWorker, pdfDeadline,
   // #349 journeys: the invoice action row, the year stepper and the manual
@@ -53,6 +53,122 @@ test('every ARIA reference resolves in the booted document (#578)', async () => 
       }
     }
   }
+  dom.window.close();
+});
+
+test('a superseded category failure does not announce (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path === '/categories') {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    return Promise.resolve({});
+  };
+  const first = context.refreshCategories();
+  const second = context.refreshCategories();
+  await yieldToEventLoop();
+  pending[1].resolve({ categories: [] });
+  await second;
+  pending[0].reject(new Error('stale failure'));
+  await first;
+  assert.doesNotMatch(document.getElementById('live-region').textContent,
+    /Categories could not be loaded/);
+  dom.window.close();
+});
+
+test('when both overlapping category refreshes fail, only the newest announces (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path === '/categories') {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    return Promise.resolve({});
+  };
+  const first = context.refreshCategories();
+  const second = context.refreshCategories();
+  await yieldToEventLoop();
+  pending[1].reject(new Error('newer failure'));
+  await second;
+  pending[0].reject(new Error('older failure'));
+  await first;
+  const text = document.getElementById('live-region').textContent;
+  assert.equal((text.match(/Categories could not be loaded/g) || []).length, 1,
+    'only the current refresh may announce');
+  assert.match(text, /newer failure/);
+  dom.window.close();
+});
+
+test('FX 503 fx_unavailable stays silent while other failures announce (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  context.api.get = async (path) => {
+    if (path.startsWith('/fx')) {
+      const err = new Error('no table');
+      err.status = 503;
+      err.payload = { error: { code: 'fx_unavailable' } };
+      throw err;
+    }
+    return {};
+  };
+  assert.equal(await context.fetchRate('EUR', 'GBP'), null);
+  assert.doesNotMatch(document.getElementById('live-region').textContent, /Exchange rate/);
+  context.api.get = async (path) => {
+    if (path.startsWith('/fx')) {
+      const err = new Error('gateway down');
+      err.status = 503;
+      err.payload = { error: { code: 'service_unavailable' } };
+      throw err;
+    }
+    return {};
+  };
+  await context.fetchRate('EUR', 'GBP');
+  assert.match(document.getElementById('live-region').textContent, /Exchange rate lookup failed/);
+  // An unsupported pair (4xx) is a normal "no rate", not an incident.
+  context.api.get = async (path) => {
+    if (path.startsWith('/fx')) {
+      const err = new Error('pair not in table');
+      err.status = 422;
+      err.payload = { error: { code: 'validation_failed' } };
+      throw err;
+    }
+    return {};
+  };
+  const before = document.getElementById('live-region').textContent;
+  assert.equal(await context.fetchRate('EUR', 'XXX'), null);
+  assert.equal(document.getElementById('live-region').textContent, before,
+    'an unsupported pair must not announce');
+  dom.window.close();
+});
+
+test('hierarchy jumps return false and announce when the load fails (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  context.api.get = async (path) => {
+    if (path === '/customers' || path.startsWith('/customers/')) {
+      throw new Error('store unavailable');
+    }
+    return {};
+  };
+  assert.equal(await context.openProjectsFor('c1'), false);
+  assert.match(document.getElementById('live-region').textContent, /Projects could not refresh/);
+  assert.equal(await context.openTasksFor('c1', 'P1'), false);
+  assert.match(document.getElementById('live-region').textContent, /Tasks could not refresh/);
+  dom.window.close();
+});
+
+test('a failed category refresh announces instead of rejecting (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  context.api.get = async (path) => {
+    if (path === '/categories') {
+      const err = new Error('store down');
+      err.status = 503;
+      throw err;
+    }
+    return {};
+  };
+  await context.refreshCategories();
+  assert.match(document.getElementById('live-region').textContent,
+    /Categories could not be loaded \(store down\)/);
   dom.window.close();
 });
 

@@ -2,7 +2,7 @@
 // The receipt half, moved out of web/js/expenses.js (#332); behaviour is
 // unchanged.
 
-import { $, el } from './dom.js';
+import { $, announce, el } from './dom.js';
 
 // ---------------------------------------------------------------- receipt ---
 //
@@ -126,23 +126,30 @@ function releasePreviewUrl() {
 export function previewReceipt(x) {
   if (!x || !x.receipt_b64) return;
   const name = x.receipt_name || `receipt-${x.date}`;
-  const mime = receiptMime(name);
   const host = $('receipt-preview');
-  host.textContent = '';
-  releasePreviewUrl();
-  previewRecord = x;
-  $('receipt-dialog-title').textContent = name;
-  host.appendChild(
-    mime.startsWith('image/')
-      ? el('img', {
-        attrs: { id: 'receipt-image', src: `data:${mime};base64,${x.receipt_b64}`, alt: `Receipt ${name}` },
-      })
-      : el('iframe', {
-        attrs: { id: 'receipt-frame', src: previewUrl = URL.createObjectURL(receiptBlob(x.receipt_b64, mime)), title: `Receipt ${name}` },
-      }),
-  );
-  $('receipt-dialog').showModal();
-  $('receipt-close').focus();
+  try {
+    const mime = receiptMime(name);
+    host.textContent = '';
+    releasePreviewUrl();
+    previewRecord = x;
+    $('receipt-dialog-title').textContent = name;
+    host.appendChild(
+      mime.startsWith('image/')
+        ? el('img', {
+          attrs: { id: 'receipt-image', src: `data:${mime};base64,${x.receipt_b64}`, alt: `Receipt ${name}` },
+        })
+        : el('iframe', {
+          attrs: { id: 'receipt-frame', src: previewUrl = URL.createObjectURL(receiptBlob(x.receipt_b64, mime)), title: `Receipt ${name}` },
+        }),
+    );
+    $('receipt-dialog').showModal();
+    $('receipt-close').focus();
+  } catch (err) {
+    releasePreviewUrl();
+    previewRecord = null;
+    host.textContent = '';
+    announce(`Receipt preview could not be shown (${err?.message || String(err)}).`);
+  }
 }
 
 /// Let go of what the open preview holds: the blob URL it minted, the record it

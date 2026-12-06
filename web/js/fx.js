@@ -14,7 +14,7 @@
 
 
 import { api } from './api.js';
-import { $, formatMoney } from './dom.js';
+import { $, announce, formatMoney } from './dom.js';
 import { loadProjects, state } from './state.js';
 
 // ---------------------------------------------------------------- maths ---
@@ -41,6 +41,10 @@ export function convertMinor(minor, rate) {
   return Math.round(minor * value);
 }
 
+function isFxUnavailable(err) {
+  return err?.status === 503 && err?.payload?.error?.code === 'fx_unavailable';
+}
+
 /// One rate, or `null` when the pair cannot be quoted right now (the published
 /// table is unavailable, or the currency is not in it). Callers keep their own
 /// editable rate instead of a guess.
@@ -52,7 +56,17 @@ export async function fetchRate(from, to) {
       date: answer.date || '',
       source: answer.source || '',
     };
-  } catch {
+  } catch (err) {
+    // 503 `fx_unavailable` is the documented "no table right now" answer and
+    // the dialog keeps the rate editable. Any other 503 (gateway/maintenance)
+    // or auth/network failure is not the same thing; surface it instead of
+    // inviting a hand-typed guess. `api.requestFailure` stores the parsed body
+    // on `err.payload`, so the code is under payload.error.code.
+    const status = err?.status;
+    const transportOrServer = status === 0 || status === 401 || status === 403 || status >= 500;
+    if (!isFxUnavailable(err) && transportOrServer) {
+      announce(`Exchange rate lookup failed (${err?.message || String(err)}). Enter the rate by hand.`);
+    }
     return null;
   }
 }
