@@ -214,13 +214,7 @@ export async function refreshExpenseConversion() {
     return;
   }
   const pair = `${entered}>${billed}`;
-  if (pair !== expensePair) {
-    expensePair = pair;
-    rateInput.value = '';
-    dateInput.value = '';
-    note.textContent = `Looking up the ${entered}/${billed} reference rate…`;
-    const fetched = await fetchRate(entered, billed);
-    if (seq !== expenseConversionSeq || expensePair !== pair) return; // superseded by a newer pick
+  const applyRate = (fetched) => {
     if (fetched && Number.isFinite(fetched.rate)) {
       // Six decimals keep the value inside the contract's pattern: the rate is a
       // string on the wire and in storage, never a float (#11).
@@ -233,6 +227,24 @@ export async function refreshExpenseConversion() {
       note.textContent =
         `No published ${entered}/${billed} rate is available right now — enter the rate by hand.`;
     }
+  };
+  if (pair !== expensePair) {
+    expensePair = pair;
+    rateInput.value = '';
+    dateInput.value = '';
+    note.textContent = `Looking up the ${entered}/${billed} reference rate…`;
+    const fetched = await fetchRate(entered, billed);
+    // The pair is the validity key for the *rate*: a newer customer change
+    // clears it, but a concurrent refresh of the same pair must not suppress
+    // the write (that left the field blank after an overlapping change).
+    if (expensePair !== pair) return;
+    applyRate(fetched);
+  } else if (!rateInput.value) {
+    // A previous invocation set `expensePair` and is still fetching; join it
+    // by issuing the same pair rather than leaving the field empty forever.
+    const fetched = await fetchRate(entered, billed);
+    if (expensePair !== pair) return;
+    applyRate(fetched);
   }
   showConverted();
 }
