@@ -39,7 +39,26 @@ pub fn load_state(path: &Path) -> HashMap<String, String> {
 /// or write failure is logged and returns false; the caller keeps its in-memory
 /// view and the next tick retries.
 pub fn save_state(path: &Path, label: &str, state: &HashMap<String, String>) -> bool {
-    let json = match serde_json::to_vec_pretty(state) {
+    save_state_with(path, label, state, true)
+}
+
+/// Compact variant for states that were already stored as compact JSON before
+/// the toolkit (invoice reminders); it keeps the on-disk shape unchanged.
+pub fn save_state_compact(path: &Path, label: &str, state: &HashMap<String, String>) -> bool {
+    save_state_with(path, label, state, false)
+}
+
+fn save_state_with(
+    path: &Path,
+    label: &str,
+    state: &HashMap<String, String>,
+    pretty: bool,
+) -> bool {
+    let json = match if pretty {
+        serde_json::to_vec_pretty(state)
+    } else {
+        serde_json::to_vec(state)
+    } {
         Ok(json) => json,
         Err(err) => {
             tracing::error!(error = %err, label, "reminder state encode failed");

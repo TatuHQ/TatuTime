@@ -83,7 +83,7 @@ impl EmailReminderJob {
             .iter()
             .map(|(k, d)| (k.clone(), d.strftime("%Y-%m-%d").to_string()))
             .collect();
-        crate::reminder_support::save_state(&self.state_path, "invoice reminders", &serial);
+        crate::reminder_support::save_state_compact(&self.state_path, "invoice reminders", &serial);
     }
 
     /// Pure selection: overdue invoices due for a reminder, given the map of
