@@ -20,7 +20,8 @@ export async function refreshCategories() {
   try {
     data = await api.get('/categories');
   } catch (err) {
-    announce(`Categories could not be loaded (${err.message}).`);
+    if (sequence !== categoryRefreshSequence) return;
+    announce(`Categories could not be loaded (${err?.message || String(err)}).`);
     return;
   }
   if (sequence !== categoryRefreshSequence) return;

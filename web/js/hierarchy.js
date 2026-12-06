@@ -936,7 +936,7 @@ async function refreshWithNotice(label, run) {
     await run();
     return true;
   } catch (err) {
-    announce(`${label} could not refresh (${err.message}).`);
+    announce(`${label} could not refresh (${err?.message || String(err)}).`);
     return false;
   }
 }

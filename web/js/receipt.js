@@ -147,7 +147,7 @@ export function previewReceipt(x) {
   } catch (err) {
     releasePreviewUrl();
     host.textContent = '';
-    announce(`Receipt preview could not be shown (${err.message}).`);
+    announce(`Receipt preview could not be shown (${err?.message || String(err)}).`);
   }
 }
 

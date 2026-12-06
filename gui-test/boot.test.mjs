@@ -25,7 +25,7 @@ renderPdfDocument = async (host) => { host.textContent = 'Rendered invoice'; ret
 ${prelude}
 window.bootTest = {
   dashRenderOverview, refreshInvoices, refreshCustomerPickers,
-  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip,
+  writeOffInvoice, navigateDay, weekLockIndex, state, refreshWeekStrip, refreshCategories,
   refreshWeek, openWeekRowForm, saveWeekRow, fillProjectSelect, refreshTimeCal, calState,
   openInvoicePreview, closeInvoicePreview, showDeliveryRecord, formatTimelineStamp, startPdfWorker, pdfDeadline,
   // #349 journeys: the invoice action row, the year stepper and the manual
@@ -53,6 +53,22 @@ test('every ARIA reference resolves in the booted document (#578)', async () => 
       }
     }
   }
+  dom.window.close();
+});
+
+test('a failed category refresh announces instead of rejecting (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  context.api.get = async (path) => {
+    if (path === '/categories') {
+      const err = new Error('store down');
+      err.status = 503;
+      throw err;
+    }
+    return {};
+  };
+  await context.refreshCategories();
+  assert.match(document.getElementById('live-region').textContent,
+    /Categories could not be loaded \(store down\)/);
   dom.window.close();
 });
 

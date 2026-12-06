@@ -54,10 +54,13 @@ export async function fetchRate(from, to) {
     };
   } catch (err) {
     // 503 `fx_unavailable` is the documented "no table right now" answer and
-    // the dialog keeps the rate editable. Auth/5xx/network failures are not
-    // the same thing; surface them instead of inviting a hand-typed guess.
-    if (err?.status !== 503) {
-      announce(`Exchange rate lookup failed (${err.message}). Enter the rate by hand.`);
+    // the dialog keeps the rate editable. Any other 503 (gateway/maintenance)
+    // or auth/network failure is not the same thing; surface it instead of
+    // inviting a hand-typed guess.
+    const unavailable =
+      err?.status === 503 && err?.payload?.error?.code === 'fx_unavailable';
+    if (!unavailable) {
+      announce(`Exchange rate lookup failed (${err?.message || String(err)}). Enter the rate by hand.`);
     }
     return null;
   }
