@@ -732,25 +732,11 @@ export async function refreshImports() {
     }
 }
 
-let workspaceBusy = false;
-
-async function withWorkspace(label, run) {
-    if (workspaceBusy) {
-        announce(`Another import workspace action is still running; ${label.toLowerCase()} was not started.`);
-        return;
-    }
-    workspaceBusy = true;
-    try {
-        return await run();
-    } finally {
-        workspaceBusy = false;
-    }
-}
-
 export async function newBatch() {
-    return singleFlight($('import-new'), () => withWorkspace('New batch', async () => {
+    return singleFlight($('import-new'), async () => {
         clearError();
         try {
+            previewSeq();
             await loadOptions(true);
             previewSeq();
             const batch = await api.post(BASE, { namespace: 'harvest' });
@@ -763,15 +749,16 @@ export async function newBatch() {
         } catch (err) {
             showError(err);
         }
-    }));
+    });
 }
 
 export async function openBatch(id) {
-    return withWorkspace('Open batch', async () => {
+    return singleFlight($('import-new'), async () => {
         clearError();
         resetPreview();
         $('import-commit').disabled = true;
         try {
+            previewSeq();
             await loadOptions(true);
             previewSeq();
             renderBatch(await api.get(`${BASE}/${seg(id)}`));
