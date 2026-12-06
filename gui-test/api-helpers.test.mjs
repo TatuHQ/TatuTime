@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { queryString, seg } from '../web/js/api.js';
+
+test('seg encodes every dynamic path segment (#579)', () => {
+  assert.equal(seg('a/b c'), 'a%2Fb%20c');
+  assert.equal(seg('550e8400-e29b-41d4-a716-446655440000'),
+    '550e8400-e29b-41d4-a716-446655440000');
+});
+
+test('queryString drops empty values and repeats arrays (#579)', () => {
+  assert.equal(queryString({ from: '2026-01-01', to: null, group: undefined }),
+    'from=2026-01-01');
+  assert.equal(queryString({ tag: ['a b', 'c'] }), 'tag=a+b&tag=c');
+});
