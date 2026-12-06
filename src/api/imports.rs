@@ -265,10 +265,10 @@ pub async fn preview_import_batch(State(app): State<AppState>, Path(id): Path<Uu
     if preview.ready {
         let revision = preview.revision.clone();
         let now = app.clock.now();
-        let _ = store_blocking("import review mark", &app.store, move |s| {
+        store_blocking("import review mark", &app.store, move |s| {
             s.mark_import_reviewed(id, &revision, now)
         })
-        .await;
+        .await?;
     }
     Ok(Json(preview).into_response())
 }
