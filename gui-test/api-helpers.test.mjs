@@ -16,8 +16,9 @@ test('seg encodes every dynamic path segment (#579)', () => {
 
 // Path segments use %20 (encodeURIComponent); query values use the URLSearchParams
 // form encoding, where a space is '+'. That difference is intentional.
-test('queryString drops empty values and repeats arrays (#579)', () => {
+test('queryString drops null/undefined and repeats arrays (#579)', () => {
   assert.equal(queryString({ from: '2026-01-01', to: null, group: undefined }),
     'from=2026-01-01');
+  assert.equal(queryString({ empty: '' }), 'empty=');
   assert.equal(queryString({ tag: ['a b', 'c'] }), 'tag=a+b&tag=c');
 });

@@ -148,7 +148,7 @@ async function taskNamesFor(rows) {
     projects.add(key);
     try {
       const data = await api.get(
-        `/customers/${seg(entry.customer_id)}/projects/${encodeURIComponent(entry.project_code)}/tasks`,
+        `/customers/${seg(entry.customer_id)}/projects/${seg(entry.project_code)}/tasks`,
       );
       for (const task of data.tasks || []) {
         names.set(`${key}|${task.code}`, task.name || task.code);

@@ -1376,7 +1376,7 @@ export async function addSecret(evt) {
   clearFormError($('secret-error'));
   const key = $('secret-key').value.trim();
   try {
-    await api.put(`/admin/secrets/${encodeURIComponent(key)}`, { value: $('secret-value').value });
+    await api.put(`/admin/secrets/${seg(key)}`, { value: $('secret-value').value });
     $('secret-key').value = '';
     $('secret-value').value = '';
     announce('Secret saved.');
@@ -1389,7 +1389,7 @@ export async function addSecret(evt) {
 export async function deleteSecret(key) {
   if (!(await askConfirm(`Delete secret "${key}"?`))) return;
   try {
-    await api.del(`/admin/secrets/${encodeURIComponent(key)}`);
+    await api.del(`/admin/secrets/${seg(key)}`);
     await refreshSettings();
     announce('Secret deleted.');
   } catch (err) {

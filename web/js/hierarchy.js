@@ -692,7 +692,7 @@ export async function saveProject(evt) {
     active: $('project-active').checked,
   };
   try {
-    if (original) await api.put(`/customers/${seg(cid)}/projects/${encodeURIComponent(original)}`, body);
+    if (original) await api.put(`/customers/${seg(cid)}/projects/${seg(original)}`, body);
     else await api.post(`/customers/${seg(cid)}/projects`, body);
     // #532: a save can rename, retire or reactivate a project, so this customer's
     // cached list is stale — drop it the way removeCustomer drops the entry for
@@ -732,7 +732,7 @@ export function cancelProjectEdit() {
 export async function removeProject(cid, p) {
   if (!(await askConfirm(`Delete project ${p.code}?`))) return;
   try {
-    await api.del(`/customers/${seg(cid)}/projects/${encodeURIComponent(p.code)}`);
+    await api.del(`/customers/${seg(cid)}/projects/${seg(p.code)}`);
     // #532: drop this customer's cached project list so the deleted project
     // cannot linger in a picker or a day/week label even when the table
     // render below is superseded by a newer one (see removeCustomer).
@@ -795,7 +795,7 @@ export async function refreshTaskTable() {
     for (const p of await loadProjects(cid)) {
       if (state.tasksProject && p.code !== state.tasksProject) continue;
       const data = await api.get(
-        `/customers/${seg(cid)}/projects/${encodeURIComponent(p.code)}/tasks`,
+        `/customers/${seg(cid)}/projects/${seg(p.code)}/tasks`,
       );
       if (!isTaskCurrent()) return;
       for (const t of data.tasks || []) {
@@ -905,9 +905,9 @@ export async function saveTask(evt) {
   }
   const code = $('task-code').value.trim().toUpperCase();
   const body = { code, name: $('task-name').value.trim(), active: $('task-active').checked };
-  const base = `/customers/${seg(cid)}/projects/${encodeURIComponent(pcode)}/tasks`;
+  const base = `/customers/${seg(cid)}/projects/${seg(pcode)}/tasks`;
   try {
-    if (original) await api.put(`${base}/${encodeURIComponent(original)}`, body);
+    if (original) await api.put(`${base}/${seg(original)}`, body);
     else await api.post(base, body);
     // #182: land the filters on whatever the dialog actually saved.
     state.tasksCustomer = cid;
@@ -926,7 +926,7 @@ export async function removeTask(t) {
   const pcode = t.project_code;
   try {
     await api.del(
-      `/customers/${seg(cid)}/projects/${encodeURIComponent(pcode)}/tasks/${encodeURIComponent(t.code)}`,
+      `/customers/${seg(cid)}/projects/${seg(pcode)}/tasks/${seg(t.code)}`,
     );
     await refreshTaskTable();
     announce('Task deleted.');

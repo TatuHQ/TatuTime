@@ -187,7 +187,7 @@ async function loadOptions(force = false) {
         };
         optionsLoaded = true;
     } catch (err) {
-        if (signal.aborted || seq !== optionsSeq || err?.name === 'AbortError') return;
+        if (err?.name === 'AbortError') return;
         throw err;
     } finally {
         if (optionsController === controller) optionsController = null;
@@ -749,10 +749,10 @@ async function withWorkspace(label, run) {
 
 export async function newBatch() {
     return singleFlight($('import-new'), () => withWorkspace('New batch', async () => {
-        previewSeq();
         clearError();
         try {
             await loadOptions(true);
+            previewSeq();
             const batch = await api.post(BASE, { namespace: 'harvest' });
             renderBatch(batch);
             resetPreview();
@@ -768,12 +768,12 @@ export async function newBatch() {
 
 export async function openBatch(id) {
     return withWorkspace('Open batch', async () => {
-        previewSeq();
         clearError();
         resetPreview();
         $('import-commit').disabled = true;
         try {
             await loadOptions(true);
+            previewSeq();
             renderBatch(await api.get(`${BASE}/${seg(id)}`));
             const staged = ['time', 'expenses', 'invoices'].filter((kind) => currentBatch.files?.[kind]);
             if (staged.length && !staged.includes(importSource)) setImportSource(staged[0]);

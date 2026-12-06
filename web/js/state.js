@@ -106,7 +106,7 @@ export async function fillTaskSelect(select, customerId, projectCode, selectedCo
   const opts = [{ value: '', text: projectCode ? 'None' : 'Choose a project first…' }];
   if (customerId && projectCode) {
     const data = await api.get(
-      `/customers/${seg(customerId)}/projects/${encodeURIComponent(projectCode)}/tasks`,
+      `/customers/${seg(customerId)}/projects/${seg(projectCode)}/tasks`,
     );
     if (select.__taskSequence !== sequence) return;
     for (const t of data.tasks || []) {
