@@ -555,6 +555,8 @@ mod txn_tests {
     use super::*;
     use crate::domain::{Currency, InvoiceLine, InvoiceStatus, LineKind};
 
+    // Fixed due date shared by every issue test: assertions on due-date
+    // propagation stay stable while each test varies only the transition.
     fn issue_draft(
         store: &Store,
         id: Uuid,
