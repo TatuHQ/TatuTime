@@ -148,12 +148,13 @@ async function submitCategory(evt, scope) {
         ? await api.put(`/categories/${seg(id)}`, body)
         : await api.post('/categories', body);
       if (scope === 'expense') {
+        const name = saved.name || $('expense-category-name').value.trim();
         resetCategoryForm('expense');
         const dialog = $('expense-category-dialog');
         if (dialog.open) dialog.close();
         await refreshCategories();
         fillCategorySelect(saved.id);
-        announce(`Category ${saved.name || $('expense-category-name').value.trim()} added and selected.`);
+        announce(`Category ${name} added and selected.`);
         $('expense-category').focus();
       } else {
         closeCategoryDialog();

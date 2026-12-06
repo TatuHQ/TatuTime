@@ -53,8 +53,8 @@ async function fxQuote(from, to) {
   const answer = await api.get(fxUrl(from, to));
   return {
     rate: answer.rate,
-    date: answer.date || '',
-    source: answer.source || '',
+    date: answer.date ?? '',
+    source: answer.source ?? '',
   };
 }
 

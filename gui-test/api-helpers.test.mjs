@@ -11,6 +11,7 @@ test('seg encodes every dynamic path segment (#579)', () => {
   // fragment/query delimiters that would otherwise split a path.
   assert.equal(seg("a'b(c)!*~d"), "a'b(c)!*~d");
   assert.equal(seg('a#b?c'), 'a%23b%3Fc');
+  assert.equal(seg('100% done'), '100%25%20done');
 });
 
 // Path segments use %20 (encodeURIComponent); query values use the URLSearchParams

@@ -141,10 +141,10 @@ let optionsController = null;
 
 async function loadOptions(force = false) {
     if (optionsLoaded && !force) return;
-    if (force) optionsLoaded = false;
     optionsController?.abort();
     const controller = new AbortController();
     optionsController = controller;
+    if (force) optionsLoaded = false;
     const signal = controller.signal;
     try {
         const [users, customers, categories] = await Promise.all([
@@ -748,31 +748,26 @@ export async function newBatch() {
     });
 }
 
-let openingBatch = false;
-
 export async function openBatch(id) {
-    if (openingBatch) {
-        announce('Another import batch is still opening.');
-        return;
-    }
-    openingBatch = true;
-    clearError();
-    resetPreview();
-    $('import-commit').disabled = true;
-    try {
-        await loadOptions(true);
-        renderBatch(await api.get(`${BASE}/${seg(id)}`));
-        const staged = ['time', 'expenses', 'invoices'].filter((kind) => currentBatch.files?.[kind]);
-        if (staged.length && !staged.includes(importSource)) setImportSource(staged[0]);
-        $('import-ready').textContent = 'Batch loaded. Recompute the preview after any change.';
-        if (currentBatch.files && Object.values(currentBatch.files).some(Boolean)) {
-            await previewBatch();
+    // New and Open share the same guard: whichever starts first owns the
+    // options cache and the workspace until it finishes (#579).
+    return singleFlight($('import-new'), async () => {
+        clearError();
+        resetPreview();
+        $('import-commit').disabled = true;
+        try {
+            await loadOptions(true);
+            renderBatch(await api.get(`${BASE}/${seg(id)}`));
+            const staged = ['time', 'expenses', 'invoices'].filter((kind) => currentBatch.files?.[kind]);
+            if (staged.length && !staged.includes(importSource)) setImportSource(staged[0]);
+            $('import-ready').textContent = 'Batch loaded. Recompute the preview after any change.';
+            if (currentBatch.files && Object.values(currentBatch.files).some(Boolean)) {
+                await previewBatch();
+            }
+        } catch (err) {
+            showError(err);
         }
-    } catch (err) {
-        showError(err);
-    } finally {
-        openingBatch = false;
-    }
+    });
 }
 
 async function upload(kind) {
