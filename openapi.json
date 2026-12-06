@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "TatuTime API",
-    "version": "0.2.60",
+    "version": "0.2.61",
     "license": {
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"

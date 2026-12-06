@@ -588,6 +588,67 @@ test('calendar day cells show a per-day status icon and the day total only (#140
   dom.window.close();
 });
 
+test('a stale week strip cannot overwrite a newer week (#575)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path.startsWith('/entries')) {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    if (path.startsWith('/submissions')) return Promise.resolve({ submissions: [] });
+    if (path.startsWith('/invoices')) return Promise.resolve({ invoices: [] });
+    return Promise.resolve({});
+  };
+  document.getElementById('day-date').value = '2026-06-03';
+  const first = context.refreshWeekStrip();
+  const second = context.refreshWeekStrip();
+  await yieldToEventLoop();
+  pending[1].resolve({
+    entries: [{ id: 'e2', date: '2026-06-03', hours: 2, customer_id: 'c', project_code: 'P' }],
+    next_cursor: null,
+  });
+  await second;
+  pending[0].resolve({
+    entries: [{ id: 'e1', date: '2026-06-03', hours: 9, customer_id: 'c', project_code: 'P' }],
+    next_cursor: null,
+  });
+  await first;
+  const text = document.getElementById('week-strip').textContent;
+  assert.match(text, /Week total: 2:00/, 'the newest week owns the strip');
+  assert.doesNotMatch(text, /9:00/, 'the stale week did not paint');
+  dom.window.close();
+});
+
+test('a stale week strip failure leaves the newer strip and does not announce locks (#575)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path.startsWith('/entries')) {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    if (path.startsWith('/submissions')) return Promise.resolve({ submissions: [] });
+    if (path.startsWith('/invoices')) return Promise.resolve({ invoices: [] });
+    return Promise.resolve({});
+  };
+  document.getElementById('day-date').value = '2026-06-03';
+  const first = context.refreshWeekStrip();
+  const second = context.refreshWeekStrip();
+  await yieldToEventLoop();
+  pending[1].resolve({
+    entries: [{ id: 'e2', date: '2026-06-03', hours: 2, customer_id: 'c', project_code: 'P' }],
+    next_cursor: null,
+  });
+  await second;
+  pending[0].reject(new Error('stale failure'));
+  await first;
+  assert.match(document.getElementById('week-strip').textContent, /Week total: 2:00/,
+    'a stale failure must not clear the newer strip');
+  assert.doesNotMatch(document.getElementById('live-region').textContent,
+    /Week locks unavailable/,
+    'a stale failure must not announce locks');
+  dom.window.close();
+});
+
 test('week column headers mirror the day box and drop the "This week" prefix (#12)', async () => {
   const { dom, context, document } = makeDom();
   context.api.get = async (path) => {
@@ -929,6 +990,64 @@ api.get = async () => ({ events: [] });
   assert.equal(document.getElementById('ip-download').hidden, true, 'a draft has no archived PDF to download');
   assert.equal(document.getElementById('ip-timeline-state').textContent, 'No history yet.',
     'an empty history says so instead of rendering a fabricated entry');
+  dom.window.close();
+});
+
+test('a superseded timeline cannot overwrite the reopened invoice (#577)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path.endsWith('/timeline')) {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    return Promise.resolve({});
+  };
+  const inv = { id: 'i1', number: 'INV-0001', status: 'issued' };
+  const first = context.openInvoicePreview(inv, null);
+  await yieldToEventLoop();
+  context.closeInvoicePreview();
+  const second = context.openInvoicePreview(inv, null);
+  await yieldToEventLoop();
+
+  pending[1].resolve({
+    events: [{ kind: 'created', description: 'newer history', actor_name: 'Ada', at: '2026-10-02T09:00:00Z', meta: {} }],
+  });
+  await second;
+  pending[0].resolve({
+    events: [{ kind: 'created', description: 'older history', actor_name: 'Bob', at: '2026-10-01T09:00:00Z', meta: {} }],
+  });
+  await first;
+
+  const text = document.getElementById('ip-timeline').textContent;
+  assert.match(text, /newer history/, 'the newest timeline is painted');
+  assert.doesNotMatch(text, /older history/, 'the stale timeline did not overwrite it');
+  dom.window.close();
+});
+
+test('a stale timeline failure leaves the newer history intact (#577)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path.endsWith('/timeline')) {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    return Promise.resolve({});
+  };
+  const inv = { id: 'i1', number: 'INV-0001', status: 'issued' };
+  const first = context.openInvoicePreview(inv, null);
+  await yieldToEventLoop();
+  context.closeInvoicePreview();
+  const second = context.openInvoicePreview(inv, null);
+  await yieldToEventLoop();
+  pending[1].resolve({
+    events: [{ kind: 'created', description: 'newer history', actor_name: 'Ada', at: '2026-10-02T09:00:00Z', meta: {} }],
+  });
+  await second;
+  pending[0].reject(new Error('stale timeline failure'));
+  await first;
+  assert.match(document.getElementById('ip-timeline').textContent, /newer history/);
+  assert.equal(document.getElementById('ip-timeline-state').hidden, true,
+    'a stale failure must not replace the newer state');
   dom.window.close();
 });
 
