@@ -46,3 +46,18 @@ go through `store_blocking(...).await?`; bounded `get_*` reads and the
 and for existing code you touch, not a preference — see
 [Store access in async handlers](store-access.md) for the table, examples and
 the migration steps. `tests/store_blocking_policy.rs` enforces it.
+
+## In-process locks
+
+Poisoned in-process mutexes are recovered, not panicked on: use
+`crate::mutex_ext::lock` (and `read_lock`/`write_lock` for `RwLock`). The one
+exception is `Store::write_lock`: a panic may have left a partial document, so a
+poisoned writer guard refuses new writes. `src/mutex_ext.rs` has the
+poison-recovery test.
+
+## Parameter structs
+
+When a function would need `#[allow(clippy::too_many_arguments)]`, name the
+inputs in a struct instead (`InvoiceEmail`, `StaleDraft`, `IssueInvoice`, …).
+The struct literal documents each field at the call site and keeps the allow out
+of the codebase; clippy enforces that no new allow is added.
