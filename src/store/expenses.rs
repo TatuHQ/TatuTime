@@ -52,17 +52,53 @@ impl Store {
         self.get_doc::<Category>(&id.to_string())
     }
 
-    pub fn put_category(&self, category: &Category) -> Result<(), StoreError> {
+    /// Test/import bulk write: caller owns uniqueness. User-facing category
+    /// writes must use [`Self::put_category_unique`].
+    #[cfg(test)]
+    pub(crate) fn put_category(&self, category: &Category) -> Result<(), StoreError> {
         self.put_doc(category)
     }
 
-    pub fn update_category(&self, category: &Category) -> Result<(), StoreError> {
+    /// Create or rename a category with the case-insensitive uniqueness check
+    /// inside the writer lock (#570). The previous handler checked first and
+    /// wrote second, so two concurrent creates could both pass.
+    pub fn put_category_unique(&self, category: &Category) -> Result<(), StoreError> {
+        let _guard = self.write_lock()?;
+        let key = category.name.trim().to_lowercase();
+        if let Some(existing) = self
+            .list_docs::<Category>()?
+            .into_iter()
+            .find(|c| c.id != category.id && c.name.trim().to_lowercase() == key)
+        {
+            return Err(StoreError::AlreadyExists(format!(
+                "a category named '{}' already exists",
+                existing.name
+            )));
+        }
+        self.ensure_capacity_for_new::<Category>(&category.id.to_string())?;
+        self.write_doc_locked(category)
+    }
+
+    /// Rename/update with the uniqueness check inside the same writer lock.
+    /// Capacity is not rechecked: this path never creates a document.
+    pub fn update_category_unique(&self, category: &Category) -> Result<(), StoreError> {
         let _guard = self.write_lock()?;
         let path = self.doc_path::<Category>(&category.id.to_string());
         if !path.exists() {
             return Err(StoreError::NotFound);
         }
-        write_json(&path, category)
+        let key = category.name.trim().to_lowercase();
+        if let Some(existing) = self
+            .list_docs::<Category>()?
+            .into_iter()
+            .find(|c| c.id != category.id && c.name.trim().to_lowercase() == key)
+        {
+            return Err(StoreError::AlreadyExists(format!(
+                "a category named '{}' already exists",
+                existing.name
+            )));
+        }
+        self.write_doc_locked(category)
     }
 
     pub fn delete_category(&self, id: Uuid) -> Result<(), StoreError> {
@@ -147,5 +183,77 @@ impl Store {
 
     pub fn put_claim(&self, claim: &ExpenseClaim) -> Result<(), StoreError> {
         self.put_doc(claim)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn category(name: &str) -> Category {
+        Category {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            default_billable: false,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn concurrent_same_name_creates_have_exactly_one_winner() {
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path().join("data")).unwrap());
+        let barrier = Arc::new(Barrier::new(6));
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                store.put_category_unique(&category("Same"))
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "exactly one concurrent create may win"
+        );
+        for result in results.iter().filter(|r| r.is_err()) {
+            assert!(
+                matches!(result, Err(StoreError::AlreadyExists(_))),
+                "losers must be AlreadyExists, got {result:?}"
+            );
+        }
+        assert_eq!(store.list_categories().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn category_uniqueness_is_checked_inside_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        let travel = category("Travel");
+        store.put_category_unique(&travel).unwrap();
+
+        let duplicate = category(" travel ");
+        assert!(matches!(
+            store.put_category_unique(&duplicate),
+            Err(StoreError::AlreadyExists(_))
+        ));
+
+        let mut renamed = category("Travel");
+        renamed.id = travel.id;
+        renamed.name = "TRAVEL".into();
+        store.update_category_unique(&renamed).unwrap();
+
+        let mut clash = category("Meals");
+        store.put_category_unique(&clash).unwrap();
+        clash.name = "travel".into();
+        assert!(matches!(
+            store.update_category_unique(&clash),
+            Err(StoreError::AlreadyExists(_))
+        ));
     }
 }

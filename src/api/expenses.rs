@@ -19,37 +19,12 @@ pub async fn list_categories(State(app): State<AppState>) -> ApiResult {
 /// rule project/task codes follow. Two identical rows in the expense picker are
 /// never a valid state, so a duplicate is a 409 `conflict` on create and rename
 /// (SET-12). Renaming a category to a different case of its own name is allowed:
-/// the row being updated is excluded from the check.
-fn category_name_key(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
-async fn duplicate_category_name(
-    app: &AppState,
-    name: &str,
-    exclude: Option<Uuid>,
-) -> Result<(), ApiError> {
-    let key = category_name_key(name);
-    let Some(existing) =
-        store_blocking("list_categories", &app.store, move |s| s.list_categories())
-            .await?
-            .into_iter()
-            .find(|c| Some(c.id) != exclude && category_name_key(&c.name) == key)
-    else {
-        return Ok(());
-    };
-    Err(ApiError::conflict(format!(
-        "a category named '{}' already exists",
-        existing.name
-    )))
-}
-
+/// the row being updated is excluded by the store's unique write.
 pub async fn create_category(
     State(app): State<AppState>,
     ValidJson(input): ValidJson<CategoryInput>,
 ) -> ApiResult {
     let draft = validate_category_input(&input).map_err(ApiError::validation)?;
-    duplicate_category_name(&app, &draft.name, None).await?;
     let category = Category {
         id: Uuid::new_v4(),
         name: draft.name,
@@ -58,7 +33,7 @@ pub async fn create_category(
     };
     let category_for_store = category.clone();
     store_blocking("put_category", &app.store, move |s| {
-        s.put_category(&category_for_store)
+        s.put_category_unique(&category_for_store)
     })
     .await?;
     Ok((StatusCode::CREATED, Json(category)).into_response())
@@ -74,13 +49,12 @@ pub async fn update_category(
         .store
         .get_category(id)?
         .ok_or_else(|| ApiError::not_found("category"))?;
-    duplicate_category_name(&app, &draft.name, Some(id)).await?;
     category.name = draft.name;
     category.default_billable = draft.default_billable;
     category.active = draft.active;
     let category_for_store = category.clone();
     store_blocking("update_category", &app.store, move |s| {
-        s.update_category(&category_for_store)
+        s.update_category_unique(&category_for_store)
     })
     .await?;
     Ok(Json(category).into_response())
