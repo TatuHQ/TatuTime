@@ -138,13 +138,15 @@ function wireImportTabs() {
 }
 
 let optionsController = null;
+let optionsSeq = 0;
 
 async function loadOptions(force = false) {
     if (optionsLoaded && !force) return;
+    const seq = ++optionsSeq;
     optionsController?.abort();
+    if (force) optionsLoaded = false;
     const controller = new AbortController();
     optionsController = controller;
-    if (force) optionsLoaded = false;
     const signal = controller.signal;
     try {
         const [users, customers, categories] = await Promise.all([
@@ -175,7 +177,7 @@ async function loadOptions(force = false) {
                 tasks: rows.flatMap((row) => row.tasks),
             };
         }));
-        if (signal.aborted) return;
+        if (signal.aborted || seq !== optionsSeq) return;
         options = {
             users: users.users || [],
             customers: customers.customers || [],
@@ -730,8 +732,23 @@ export async function refreshImports() {
     }
 }
 
+let workspaceBusy = false;
+
+async function withWorkspace(label, run) {
+    if (workspaceBusy) {
+        announce(`Another import workspace action is still running; ${label.toLowerCase()} was not started.`);
+        return;
+    }
+    workspaceBusy = true;
+    try {
+        return await run();
+    } finally {
+        workspaceBusy = false;
+    }
+}
+
 export async function newBatch() {
-    return singleFlight($('import-new'), async () => {
+    return singleFlight($('import-new'), () => withWorkspace('New batch', async () => {
         clearError();
         try {
             await loadOptions(true);
@@ -745,13 +762,11 @@ export async function newBatch() {
         } catch (err) {
             showError(err);
         }
-    });
+    }));
 }
 
 export async function openBatch(id) {
-    // New and Open share the same guard: whichever starts first owns the
-    // options cache and the workspace until it finishes (#579).
-    return singleFlight($('import-new'), async () => {
+    return withWorkspace('Open batch', async () => {
         clearError();
         resetPreview();
         $('import-commit').disabled = true;
