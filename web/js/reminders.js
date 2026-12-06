@@ -1,6 +1,6 @@
 // web/js/reminders.js — member-facing timesheet reminder preferences.
 
-import { $ } from './dom.js';
+import { $, clearFormError, showFormError } from './dom.js';
 import { api } from './api.js';
 
 export async function openReminders() {
@@ -8,7 +8,7 @@ export async function openReminders() {
     $('reminders-mode').value = prefs.mode || 'off';
     $('reminders-weekday').value = prefs.weekday || 'monday';
     syncReminderWeekday();
-    $('reminders-error').hidden = true;
+    clearFormError($('reminders-error'));
     $('reminders-dialog').showModal();
 }
 
@@ -16,16 +16,14 @@ export async function saveReminders() {
     const mode = $('reminders-mode').value;
     const weekday = mode === 'weekly' ? $('reminders-weekday').value : null;
     if (mode === 'weekly' && !weekday) {
-        $('reminders-error').textContent = 'Choose a weekday for a weekly reminder.';
-        $('reminders-error').hidden = false;
+        showFormError($('reminders-error'), new Error('Choose a weekday for a weekly reminder.'));
         return;
     }
     try {
         await api.put('/me/reminders', { mode, weekday });
         $('reminders-dialog').close();
     } catch (err) {
-        $('reminders-error').textContent = err.message;
-        $('reminders-error').hidden = false;
+        showFormError($('reminders-error'), err);
     }
 }
 

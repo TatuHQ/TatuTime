@@ -16,7 +16,13 @@ export let categoryRefreshSequence = 0;
 
 export async function refreshCategories() {
   const sequence = ++categoryRefreshSequence;
-  const data = await api.get('/categories');
+  let data;
+  try {
+    data = await api.get('/categories');
+  } catch (err) {
+    announce(`Categories could not be loaded (${err.message}).`);
+    return;
+  }
   if (sequence !== categoryRefreshSequence) return;
   state.categories = data.categories || [];
   const ul = $('category-list');

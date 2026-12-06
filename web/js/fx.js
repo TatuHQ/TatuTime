@@ -14,7 +14,7 @@
 
 
 import { api } from './api.js';
-import { $, formatMoney } from './dom.js';
+import { $, announce, formatMoney } from './dom.js';
 import { loadProjects, state } from './state.js';
 
 // ---------------------------------------------------------------- maths ---
@@ -52,7 +52,13 @@ export async function fetchRate(from, to) {
       date: answer.date || '',
       source: answer.source || '',
     };
-  } catch {
+  } catch (err) {
+    // 503 `fx_unavailable` is the documented "no table right now" answer and
+    // the dialog keeps the rate editable. Auth/5xx/network failures are not
+    // the same thing; surface them instead of inviting a hand-typed guess.
+    if (err?.status !== 503) {
+      announce(`Exchange rate lookup failed (${err.message}). Enter the rate by hand.`);
+    }
     return null;
   }
 }

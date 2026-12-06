@@ -112,8 +112,7 @@ export function wizCreateCustomer() {
 async function wizCreateCustomerBody() {
   const name = $('wz-cust-name').value.trim();
   if (!name) {
-    $('wz-error').textContent = 'name: required, at most 120 characters';
-    $('wz-error').hidden = false;
+    showFormError($('wz-error'), new Error('name: required, at most 120 characters'));
     return;
   }
   try {
@@ -137,8 +136,7 @@ export async function wizCreateProject() {
   const c = wizTargetCustomer();
   const code = $('wz-project-code').value.trim();
   if (!c || !code) {
-    $('wz-error').textContent = !c ? 'pick a customer first' : 'code: required';
-    $('wz-error').hidden = false;
+    showFormError($('wz-error'), new Error(!c ? 'pick a customer first' : 'code: required'));
     return;
   }
   try {
