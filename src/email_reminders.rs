@@ -250,16 +250,16 @@ impl Job for EmailReminderJob {
                 .payment_details
                 .as_ref()
                 .and_then(|p| p.email_block());
-            let text = render_reminder_email(
-                &customer.name,
-                &inv.number,
-                &amount,
-                &due,
+            let text = render_reminder_email(crate::email::ReminderEmail {
+                customer: &customer.name,
+                number: &inv.number,
+                amount: &amount,
+                due: &due,
                 days_over,
-                &org.name,
-                attachment.is_some(),
-                payment.as_deref(),
-            );
+                org: &org.name,
+                pdf_attached: attachment.is_some(),
+                payment: payment.as_deref(),
+            });
             let msg = EmailMessage {
                 to: vec![billing_email.clone()],
                 subject: format!("Overdue invoice {}", inv.number),

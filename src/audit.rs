@@ -39,10 +39,7 @@ impl AuditLog {
         // usable guard (we only ever append whole lines). The O_APPEND single
         // write stays as-is: it is safe across processes (one line, one
         // atomic write at end of file).
-        let _guard = match self.lock.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
+        let _guard = crate::mutex_ext::lock(&self.lock);
         self.rotate_if_oversized();
         match OpenOptions::new()
             .create(true)

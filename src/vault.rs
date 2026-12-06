@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+use crate::mutex_ext::{lock, read_lock, write_lock};
+
 use aes_gcm::Aes256Gcm;
 use aes_gcm::aead::{Aead, Generate, KeyInit, Nonce};
 use base64::Engine;
@@ -188,10 +190,7 @@ impl VaultSlot {
     /// `list_secrets` and `GET /api/admin/vault` never take it. Poisoning is
     /// ignored: a panic in one handler must not wedge the admin API forever.
     pub fn gate(&self) -> std::sync::MutexGuard<'_, ()> {
-        match self.gate.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        }
+        lock(&self.gate)
     }
 
     #[must_use]
@@ -200,10 +199,7 @@ impl VaultSlot {
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, VaultBoot> {
-        match self.inner.read() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        }
+        read_lock(&self.inner)
     }
 
     /// The current vault, if enabled.
@@ -220,10 +216,7 @@ impl VaultSlot {
 
     /// Replace the boot state (enable/disable/regenerate).
     pub fn install(&self, boot: VaultBoot) {
-        match self.inner.write() {
-            Ok(mut g) => *g = boot,
-            Err(p) => *p.into_inner() = boot,
-        }
+        *write_lock(&self.inner) = boot;
     }
 
     #[must_use]
@@ -668,15 +661,6 @@ impl SecretVault {
 fn fingerprint_of(key: &[u8; KEY_LEN]) -> String {
     let digest = Sha256::digest(key);
     format!("sha256:{}", crate::hex_lower(&digest[..4]))
-}
-
-fn lock(
-    m: &Mutex<BTreeMap<String, String>>,
-) -> std::sync::MutexGuard<'_, BTreeMap<String, String>> {
-    match m.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    }
 }
 
 #[cfg(test)]

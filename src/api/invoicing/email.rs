@@ -230,15 +230,15 @@ pub async fn send_invoice_email(
         .payment_details
         .as_ref()
         .and_then(|p| p.email_block());
-    let mut text = crate::email::render_invoice_email(
-        &customer.name,
-        &invoice.number,
-        &amount,
-        due.as_deref(),
-        &org.name,
-        true,
-        payment.as_deref(),
-    );
+    let mut text = crate::email::render_invoice_email(crate::email::InvoiceEmail {
+        customer: &customer.name,
+        number: &invoice.number,
+        amount: &amount,
+        due: due.as_deref(),
+        org: &org.name,
+        pdf_attached: true,
+        payment: payment.as_deref(),
+    });
     if receipt_count > 0 {
         text.push_str(&format!(
             "\n\n{} expense receipt{} attached for your reference.",

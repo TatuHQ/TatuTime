@@ -1016,10 +1016,7 @@ impl Job for BackupJob {
     }
 
     fn run(&self, now: Timestamp) {
-        let cfg = match self.cfg.lock() {
-            Ok(guard) => guard.clone(),
-            Err(poisoned) => poisoned.into_inner().clone(),
-        };
+        let cfg = crate::mutex_ext::lock(&self.cfg).clone();
         let env = |key: &str| (self.env)(key);
         if !cfg.get_bool("backup_enabled", &env) {
             return;

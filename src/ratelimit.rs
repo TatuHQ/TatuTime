@@ -58,9 +58,7 @@ impl RateLimiter {
     /// panicking: the map only holds counters, so a panic mid-update leaves it
     /// usable (project convention, cf. `revoke.rs`, `audit.rs`).
     fn lock(&self) -> MutexGuard<'_, HashMap<String, Bucket>> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        crate::mutex_ext::lock(&self.inner)
     }
 
     /// True when the key is currently locked out (too many recent failures).
