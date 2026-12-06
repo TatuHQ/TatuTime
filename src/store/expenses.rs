@@ -73,8 +73,10 @@ impl Store {
             )));
         }
         let path = self.doc_path::<Category>(&category.id.to_string());
-        self.ensure_capacity_for::<Category>(1)?;
-        write_json(&path, category)
+        if !path.exists() {
+            self.ensure_capacity_for::<Category>(1)?;
+        }
+        self.write_doc_locked(category)
     }
 
     pub fn update_category(&self, category: &Category) -> Result<(), StoreError> {
@@ -105,7 +107,7 @@ impl Store {
                 existing.name
             )));
         }
-        write_json(&path, category)
+        self.write_doc_locked(category)
     }
 
     pub fn delete_category(&self, id: Uuid) -> Result<(), StoreError> {
