@@ -270,6 +270,21 @@ export function initDialog() {
   });
 }
 
+/// Cancel + Escape for a modal that closes unconditionally. Each caller keeps
+/// its own close semantics in `onCancel` (#579).
+export function wireDialogClose(dialog, onCancel) {
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    onCancel();
+  });
+  dialog.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onCancel();
+    }
+  });
+}
+
 export function announce(msg) {
   $('live-region').textContent = msg;
 }
@@ -428,7 +443,7 @@ function fieldControlIds(errorId, field) {
   return [`${prefix}-${aliases[field] || field.replace(/_/g, '-')}`];
 }
 
-export function showFormError(el, err) {
+export function showFormError(errorEl, err) {
   const fields = err.payload?.error?.fields;
   const code = err.payload?.error?.code;
   let text = err.message || 'The request failed.';
@@ -453,33 +468,33 @@ export function showFormError(el, err) {
   }
   // A machine-readable hook for tests and screenshots: the code without
   // parsing the prose above. `clearFormError` removes it with the text.
-  if (code) el.dataset.errorCode = code;
-  else delete el.dataset.errorCode;
-  el.textContent = text;
-  el.hidden = false;
-  const form = el.closest('form');
+  if (code) errorEl.dataset.errorCode = code;
+  else delete errorEl.dataset.errorCode;
+  errorEl.textContent = text;
+  errorEl.hidden = false;
+  const form = errorEl.closest('form');
   if (form && Array.isArray(fields)) {
     for (const field of fields) {
       const input = [...form.elements].find((control) =>
-        control.name === field.field || fieldControlIds(el.id, field.field).includes(control.id));
+        control.name === field.field || fieldControlIds(errorEl.id, field.field).includes(control.id));
       if (!input) continue;
       input.setAttribute('aria-invalid', 'true');
       const descriptions = new Set((input.getAttribute('aria-describedby') || '').split(' ').filter(Boolean));
-      descriptions.add(el.id);
+      descriptions.add(errorEl.id);
       input.setAttribute('aria-describedby', [...descriptions].join(' '));
-      input.dataset.errorMessage = el.id;
+      input.dataset.errorMessage = errorEl.id;
     }
   }
 }
 
-export function clearFormError(el) {
-  el.textContent = '';
-  el.hidden = true;
-  delete el.dataset.errorCode;
-  for (const input of el.closest('form')?.elements || []) {
-    if (input.dataset?.errorMessage !== el.id) continue;
+export function clearFormError(errorEl) {
+  errorEl.textContent = '';
+  errorEl.hidden = true;
+  delete errorEl.dataset.errorCode;
+  for (const input of errorEl.closest('form')?.elements || []) {
+    if (input.dataset?.errorMessage !== errorEl.id) continue;
     input.removeAttribute('aria-invalid');
-    const descriptions = (input.getAttribute('aria-describedby') || '').split(' ').filter((id) => id && id !== el.id);
+    const descriptions = (input.getAttribute('aria-describedby') || '').split(' ').filter((id) => id && id !== errorEl.id);
     if (descriptions.length) input.setAttribute('aria-describedby', descriptions.join(' '));
     else input.removeAttribute('aria-describedby');
     delete input.dataset.errorMessage;

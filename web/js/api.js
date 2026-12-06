@@ -24,9 +24,29 @@ export function requestFailure(method, url, res, data) {
   return err;
 }
 
+/// One path segment, encoded the same way everywhere (#579).
+export function seg(value) {
+  return encodeURIComponent(String(value));
+}
+
+/// Build a query string from defined, non-null values (#579). Arrays repeat
+/// the key, matching URLSearchParams.
+export function queryString(params = {}) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) query.append(key, String(item));
+    } else {
+      query.set(key, String(value));
+    }
+  }
+  return query.toString();
+}
+
 export const api = {
-  async request(method, url, body) {
-    const opts = { method, headers: {}, credentials: 'same-origin' };
+  async request(method, url, body, { signal } = {}) {
+    const opts = { method, headers: {}, credentials: 'same-origin', signal };
     // CSRF guard (#46): required on all mutating requests.
     opts.headers['X-CSRF-Protection'] = '1';
     if (body !== undefined) {
@@ -123,7 +143,7 @@ export const api = {
     if (!res.ok) throw requestFailure('PUT', url, res, data);
     return data;
   },
-  get: (u) => api.request('GET', u),
+  get: (u, opts) => api.request('GET', u, undefined, opts),
   post: (u, b) => api.request('POST', u, b),
   put: (u, b) => api.request('PUT', u, b),
   del: (u) => api.request('DELETE', u),

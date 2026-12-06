@@ -4,7 +4,7 @@
 
 import { ADVANCED_BILLING_ENABLED, addRecurring, createRetainer, iw, iwClose, iwInit, iwLoadProjects, iwOpen, iwShow, refreshCatalog, refreshRetainers, refreshSchedules, saveCatalogItem } from './billing.js';
 import { calState, refreshTimeCal, shiftMonth } from './calendar.js';
-import { $, addDays, announce, clearFormError, decorateUbuntuButton, isoDate, mondayOf } from './dom.js';
+import { $, addDays, announce, clearFormError, decorateUbuntuButton, isoDate, mondayOf, wireDialogClose } from './dom.js';
 import { ADD_CATEGORY_VALUE, addCategory, addExpenseCategory, closeCategoryDialog, fillCategorySelect, openCategoryDialog, refreshCategories, refreshExpenses, refreshSubmissions, resetExpenseForm, saveExpense, submitWeek } from './expenses.js';
 import { refreshExpenseConversion, resetExpenseConversion, showConverted } from './fx.js';
 import { addPaymentRail, cancelCustomerEdit, cancelProjectEdit, cancelTaskEdit, contactRow, fillParentCustomers, fillTaskParents, prefillProjectParent, refreshCustomerPickers, refreshCustomerTable, refreshCustomersView, refreshProjectTable, refreshProjectsView, refreshTaskTable, refreshTasksView, saveCustomer, saveProject, saveTask } from './hierarchy.js';
@@ -242,20 +242,10 @@ export function wireWeekGrid() {
     showWeekRowForm(false);
     announce('Row not added.');
   });
-  $('week-row-dialog').addEventListener('cancel', (e) => {
-    // native Escape: never leave a half-typed row behind.
-    e.preventDefault();
+  wireDialogClose($('week-row-dialog'), () => {
     resetWeekRowForm();
     showWeekRowForm(false);
     announce('Row not added.');
-  });
-  $('week-row-dialog').addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      // jsdom never fires 'cancel'; emulate it here (browsers do both).
-      resetWeekRowForm();
-      showWeekRowForm(false);
-      announce('Row not added.');
-    }
   });
   $('week-row-customer').addEventListener('change', async (e) => {
     await fillProjectSelect($('week-row-project'), e.target.value, null);
@@ -286,18 +276,7 @@ export function wireWeekGrid() {
   $('send-email-settings').addEventListener('click', openEmailSettings);
   // Correcting a typed address clears its inline error, like every other form.
   $('send-email-extra').addEventListener('input', () => clearFormError($('send-email-error')));
-  $('send-email-dialog').addEventListener('cancel', (event) => {
-    // native Escape on a real browser: dismiss it, never leave it half-open.
-    event.preventDefault();
-    closeSendEmailDialog();
-  });
-  $('send-email-dialog').addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      // jsdom never fires 'cancel'; emulate it here (browsers do both).
-      event.preventDefault();
-      closeSendEmailDialog();
-    }
-  });
+  wireDialogClose($('send-email-dialog'), closeSendEmailDialog);
   // Mark as sent is idempotent server-side and 409s on a draft; both answers are
   // reported plainly, never as a silent success and never as a duplicate entry.
   $('ip-mark-sent').addEventListener('click', () => {
@@ -305,18 +284,7 @@ export function wireWeekGrid() {
   });
   // The `View message` popup: the delivery record of an `email_sent` entry.
   $('message-close').addEventListener('click', closeDeliveryRecord);
-  $('message-dialog').addEventListener('cancel', (event) => {
-    // native Escape on a real browser: dismiss it, never leave it half-open.
-    event.preventDefault();
-    closeDeliveryRecord();
-  });
-  $('message-dialog').addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      // jsdom never fires 'cancel'; emulate it here (browsers do both).
-      event.preventDefault();
-      closeDeliveryRecord();
-    }
-  });
+  wireDialogClose($('message-dialog'), closeDeliveryRecord);
   $('invoice-preview').addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeInvoicePreview();
   });
@@ -347,18 +315,7 @@ export function wireWeekGrid() {
   // and Escape all close it. Closing keeps the entered steps (iwClose), so
   // re-pressing `+ Invoice` never discards half-entered work.
   $('iw-close').addEventListener('click', iwClose);
-  $('invoice-wizard').addEventListener('cancel', (event) => {
-    // native Escape on a real browser: dismiss it, never leave it half-open.
-    event.preventDefault();
-    iwClose();
-  });
-  $('invoice-wizard').addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      // jsdom never fires 'cancel'; emulate it here (browsers do both).
-      event.preventDefault();
-      iwClose();
-    }
-  });
+  wireDialogClose($('invoice-wizard'), iwClose);
   $('ed-cancel').addEventListener('click', edCancel);
   $('ed-preview').addEventListener('click', () => edSave(true));
   $('ed-defaults').addEventListener('click', () => { ed.defaultsPromise = edLoadDefaults(true); });
@@ -375,18 +332,7 @@ export function wireWeekGrid() {
   });
   for (const id of ['ed-subject', 'ed-notes']) $(id).addEventListener('input', () => { $(id).dataset.touched = '1'; });
   $('ed-currency').addEventListener('input', () => { ed.currency = $('ed-currency').value.trim().toUpperCase(); edRecalc(); });
-  $('invoice-editor').addEventListener('cancel', (event) => {
-    // native Escape on a real browser: cancel, never a half-open popup.
-    event.preventDefault();
-    edCancel();
-  });
-  $('invoice-editor').addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      // jsdom never fires 'cancel'; emulate it here (browsers do both).
-      event.preventDefault();
-      edCancel();
-    }
-  });
+  wireDialogClose($('invoice-editor'), edCancel);
   $('ed-add').addEventListener('click', () => {
     const row = edLineRow();
     $('ed-lines').querySelector('tbody').appendChild(row);
@@ -432,16 +378,7 @@ export function wireWeekGrid() {
     $('customer-dialog').showModal();
     $('customer-name').focus();
   });
-  $('customer-dialog').addEventListener('cancel', (event) => {
-    event.preventDefault();
-    cancelCustomerEdit();
-  });
-  $('customer-dialog').addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      cancelCustomerEdit();
-    }
-  });
+  wireDialogClose($('customer-dialog'), cancelCustomerEdit);
   $('customer-cancel').addEventListener('click', cancelCustomerEdit);
 }
 
@@ -491,16 +428,7 @@ export function wireSetupPanels(today) {
     $('task-dialog-parent').textContent = cid && projectCode ? `${customerName(cid)} / ${projectCode}` : '';
   });
   for (const [dialogId, cancel] of [['project-dialog', cancelProjectEdit], ['task-dialog', cancelTaskEdit]]) {
-    $(dialogId).addEventListener('cancel', (event) => {
-      event.preventDefault();
-      cancel();
-    });
-    $(dialogId).addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        cancel();
-      }
-    });
+    wireDialogClose($(dialogId), cancel);
   }
 
   $('category-form').addEventListener('submit', addCategory);
@@ -592,10 +520,7 @@ export function wireSetupPanels(today) {
   $('user-password-form').addEventListener('submit', saveUserPassword);
   $('user-password-cancel').addEventListener('click', closeUserPassword);
   for (const [dialogId, close] of [['user-dialog', closeUserForm], ['user-password-dialog', closeUserPassword]]) {
-    $(dialogId).addEventListener('cancel', (event) => { event.preventDefault(); close(); });
-    $(dialogId).addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') { event.preventDefault(); close(); }
-    });
+    wireDialogClose($(dialogId), close);
   }
   $('secret-form').addEventListener('submit', addSecret);
   $('config-form').addEventListener('submit', saveConfig);

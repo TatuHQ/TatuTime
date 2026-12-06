@@ -272,6 +272,9 @@ async function awLoadReview() {
     }
 }
 
+// Deliberate exception to `singleFlight`: the wizard's busy flag spans step
+// navigation and Back/Skip, not one submit button; replacing it with a button
+// guard would let a second step advance while the first request is in flight.
 export async function awNext() {
     if (aw.busy) return;
     clearFormError($('aw-error'));

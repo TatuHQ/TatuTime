@@ -4,7 +4,7 @@
 
 import { api } from './api.js';
 import { startApp } from './boot.js';
-import { $, announce, clearFormError, el, initDialog, initDialogFocusReturn, showFormError } from './dom.js';
+import { $, announce, clearFormError, el, initDialog, initDialogFocusReturn, showFormError, singleFlight } from './dom.js';
 import { initAdminWizard, offerOrgSetup, openAdminWizard } from './setup.js';
 import { state } from './state.js';
 
@@ -83,16 +83,18 @@ export async function onAuthSubmit(evt) {
   clearFormError($('auth-error'));
   const email = $('auth-email').value.trim();
   const password = $('auth-password').value;
-  try {
-    const me =
-      authMode === 'setup'
-        ? await api.post('/auth/bootstrap', { name: $('auth-name').value.trim(), email, password })
-        : await api.post('/auth/login', { email, password });
-    showAccount(me);
-    await startApp();
-  } catch (err) {
-    showFormError($('auth-error'), err);
-  }
+  return singleFlight($('auth-submit'), async () => {
+    try {
+      const me =
+        authMode === 'setup'
+          ? await api.post('/auth/bootstrap', { name: $('auth-name').value.trim(), email, password })
+          : await api.post('/auth/login', { email, password });
+      showAccount(me);
+      await startApp();
+    } catch (err) {
+      showFormError($('auth-error'), err);
+    }
+  });
 }
 
 export async function logout() {

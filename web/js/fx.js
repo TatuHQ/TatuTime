@@ -13,7 +13,7 @@
 // once, at the end (#11).
 
 
-import { api } from './api.js';
+import { api, queryString, seg } from './api.js';
 import { $, announce, formatMoney } from './dom.js';
 import { loadProjects, state } from './state.js';
 
@@ -45,16 +45,29 @@ function isFxUnavailable(err) {
   return err?.status === 503 && err?.payload?.error?.code === 'fx_unavailable';
 }
 
+function fxUrl(from, to) {
+  return `/fx?${queryString({ from, to })}`;
+}
+
+async function fxQuote(from, to) {
+  const answer = await api.get(fxUrl(from, to));
+  return {
+    rate: answer.rate ?? '',
+    date: answer.date || '',
+    source: answer.source || '',
+  };
+}
+
 /// One rate, or `null` when the pair cannot be quoted right now (the published
 /// table is unavailable, or the currency is not in it). Callers keep their own
 /// editable rate instead of a guess.
 export async function fetchRate(from, to) {
   try {
-    const answer = await api.get(`/fx?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    const answer = await fxQuote(from, to);
     return {
       rate: Number.parseFloat(answer.rate),
-      date: answer.date || '',
-      source: answer.source || '',
+      date: answer.date,
+      source: answer.source,
     };
   } catch (err) {
     // 503 `fx_unavailable` is the documented "no table right now" answer and
@@ -79,14 +92,14 @@ export async function fetchRate(from, to) {
 /// #F fail-closed path (never a fabricated 1:1). The rate is never written
 /// anywhere: it is parsed per `convertMinor` only to multiply.
 export async function fetchRateQuote(from, to) {
-  const answer = await api.get(`/fx?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-  const rate = answer.rate === null || answer.rate === undefined ? '' : String(answer.rate);
+  const answer = await fxQuote(from, to);
+  const rate = String(answer.rate);
   if (!Number.isFinite(Number.parseFloat(rate)) || Number.parseFloat(rate) <= 0) {
-    const err = new Error(`${from}/${to} has no usable rate`);
+    const err = new Error(`${from}/${seg(to)} has no usable rate`);
     err.status = 503;
     throw err;
   }
-  return { from, to, rate, date: answer.date || '', source: answer.source || '' };
+  return { from, to, rate, date: answer.date, source: answer.source };
 }
 
 // ------------------------------------------------------- expense dialog ---
@@ -151,7 +164,10 @@ export function showConverted() {
 /// the picked customer/project: the billed currency decides whether anything is
 /// converted at all, the rate is fetched once per pair and stays editable, and
 /// the readout shows the value in the billed currency.
+let expenseConversionSeq = 0;
+
 export async function refreshExpenseConversion() {
+  const seq = ++expenseConversionSeq;
   const rateInput = $('expense-rate');
   const dateInput = $('expense-rate-date');
   const note = $('expense-rate-note');
@@ -167,6 +183,7 @@ export async function refreshExpenseConversion() {
     } catch {
       // Leave `billedCurrency()` to fall back to the customer's default.
     }
+    if (seq !== expenseConversionSeq) return;
   }
   const billed = billedCurrency();
   const chosen = currencyCode($('expense-currency').value);
@@ -201,9 +218,9 @@ export async function refreshExpenseConversion() {
     expensePair = pair;
     rateInput.value = '';
     dateInput.value = '';
-    note.textContent = `Looking up the ${entered}/${billed} reference rate…`;
+    note.textContent = `Looking up the ${entered}/${seg(billed)} reference rate…`;
     const fetched = await fetchRate(entered, billed);
-    if (expensePair !== pair) return; // superseded by a newer pick
+    if (seq !== expenseConversionSeq || expensePair !== pair) return; // superseded by a newer pick
     if (fetched && Number.isFinite(fetched.rate)) {
       // Six decimals keep the value inside the contract's pattern: the rate is a
       // string on the wire and in storage, never a float (#11).
@@ -214,7 +231,7 @@ export async function refreshExpenseConversion() {
         : 'No conversion needed.';
     } else {
       note.textContent =
-        `No published ${entered}/${billed} rate is available right now — enter the rate by hand.`;
+        `No published ${entered}/${seg(billed)} rate is available right now — enter the rate by hand.`;
     }
   }
   showConverted();

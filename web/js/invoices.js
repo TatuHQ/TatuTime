@@ -2,7 +2,7 @@
 // Moved from the original monolithic app.js; behaviour is unchanged.
 
 
-import { api } from './api.js';
+import { api, seg } from './api.js';
 import { catalogItems } from './billing.js';
 import { startApp, switchTab } from './boot.js';
 import { $, announce, askConfirm, askPrompt, clearFormError, el, formatMoney, iconActionsCell, panelRefresh, rowAction, showFormError, singleFlight, statusChip } from './dom.js';
@@ -49,7 +49,7 @@ async function refreshInvoicesBody() {
     const open = isOpenInvoice(inv);
     const superseded = Boolean(inv.superseded_by);
     const edit = () => action('link', 'Edit',
-      () => api.get(`/invoices/${inv.id}`).then(edOpen, (e) => announce(e.message)),
+      () => api.get(`/invoices/${seg(inv.id)}`).then(edOpen, (e) => announce(e.message)),
       'Edit, or create a correction revision of, this invoice', 'edit');
     const remove = () => action('danger', 'Delete', () => removeInvoice(inv.id),
       'Delete this invoice, its archived PDF and any recorded payments', 'delete');
@@ -237,7 +237,7 @@ export async function recordPayment(inv, balance) {
   }
   const reference = (await askPrompt('Payment reference (optional):')) || '';
   try {
-    const paid = await api.post(`/invoices/${inv.id}/pay`, { reference, amount_minor: minor });
+    const paid = await api.post(`/invoices/${seg(inv.id)}/pay`, { reference, amount_minor: minor });
     invalidateLockCache(); // full settlement releases the invoice's entry locks
     if (paid.status === 'paid') {
       announce('Invoice marked paid.');
@@ -267,7 +267,7 @@ export async function writeOffInvoice(inv, balance) {
   }
   if (!(await askConfirm(`Write off ${inv.number}? The balance stops counting as outstanding.`))) return;
   try {
-    await api.post(`/invoices/${inv.id}/write-off`, { reason: r });
+    await api.post(`/invoices/${seg(inv.id)}/write-off`, { reason: r });
     // #188: a write-off leaves `is_open()` (src/lock.rs locks only open
     // invoices), so it RELEASES the entry locks — the same #108 cache rule
     // that issue/pay/submit/decide follow applies here.
@@ -310,10 +310,10 @@ export async function issueInvoice(inv) {
   const due = preview
     ? ` It will be due ${preview.date} (${preview.label}).`
     : '';
-  if (!(await askConfirm(`Issue this invoice?${due} Its entries will be locked from editing, then the email dialog opens.`))) return;
+  if (!(await askConfirm(`Issue this invoice?${seg(due)} Its entries will be locked from editing, then the email dialog opens.`))) return;
   const id = inv.id;
   try {
-    const issued = await api.post(`/invoices/${id}/issue`);
+    const issued = await api.post(`/invoices/${seg(id)}/issue`);
     invalidateLockCache(); // issuing locks its entries
     announce('Invoice issued.');
     await refreshInvoices();
@@ -451,7 +451,7 @@ function renderSendEmailCandidates(candidates) {
 async function invoiceReceiptCandidates(inv) {
   if (!inv?.id) return [];
   try {
-    const data = await api.get(`/invoices/${inv.id}/receipts`);
+    const data = await api.get(`/invoices/${seg(inv.id)}/receipts`);
     return (data.receipts || []).filter((receipt) => receipt && receipt.name);
   } catch {
     return [];
@@ -488,7 +488,7 @@ async function resolveCustomer(customerId) {
   const known = state.customers.find((c) => c.id === customerId);
   if (known) return known;
   try {
-    return await api.get(`/customers/${customerId}`);
+    return await api.get(`/customers/${seg(customerId)}`);
   } catch {
     return null; // the dialog still opens: the extra-address field works
   }
@@ -607,7 +607,7 @@ export async function confirmSendEmail() {
   let res;
   try {
     res = await singleFlight($('send-email-send'), () => api.post(
-      `/invoices/${inv.id}/email`,
+      `/invoices/${seg(inv.id)}/email`,
       onlyDefault ? undefined : { recipients, include_receipts: includeReceipts },
     ));
   } catch (err) {
@@ -674,7 +674,7 @@ export async function emailInvoiceCopy(inv) {
     return;
   }
   try {
-    const res = await api.post(`/invoices/${invoice.id}/email-copy`, { to });
+    const res = await api.post(`/invoices/${seg(invoice.id)}/email-copy`, { to });
     announce(emailOutcome(res, `PDF copy sent to ${res.sent_to}.`));
   } catch (err) {
     announce(`Email copy failed: ${err.message}`);
@@ -702,7 +702,7 @@ export async function offerAccountantCopy(inv) {
 export async function downloadInvoicePdf(id, number) {
   announce('Preparing PDF…');
   try {
-    const blob = await api.getBlob(`/invoices/${id}/pdf`);
+    const blob = await api.getBlob(`/invoices/${seg(id)}/pdf`);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -903,6 +903,10 @@ const emptySeries = () => ({ open: Array(12).fill(0), closed: Array(12).fill(0) 
 ///     then written-off invoice from counting its received payment twice.
 export function chartSeriesByCurrency(invoices) {
   const byCur = new Map();
+  const monthIndex = (value) => {
+    const month = Number(String(value).slice(5, 7)) - 1;
+    return month >= 0 && month < 12 ? month : null;
+  };
   const bucket = (cur) => {
     if (!byCur.has(cur)) byCur.set(cur, emptySeries());
     return byCur.get(cur);
@@ -911,17 +915,20 @@ export function chartSeriesByCurrency(invoices) {
     const series = bucket(i.currency || '');
     const cy = String(i.period_to).slice(0, 4) === String(dash.year);
     if (cy && !isClosedInvoice(i)) {
-      series.open[Number(String(i.period_to).slice(5, 7)) - 1] += invBalance(i);
+      const month = monthIndex(i.period_to);
+      if (month !== null) series.open[month] += invBalance(i);
     }
     const paidMinor = (i.payments || []).reduce((a, p) => a + p.amount_minor, 0);
     for (const p of i.payments || []) {
       const m = String(p.received_at).slice(0, 7);
-      if (m.slice(0, 4) === String(dash.year)) series.closed[Number(m.slice(5, 7)) - 1] += p.amount_minor;
+      const month = monthIndex(m);
+      if (m.slice(0, 4) === String(dash.year) && month !== null) series.closed[month] += p.amount_minor;
     }
     if (!i.payments || i.payments.length === 0) {
       const pm = String(i.paid_at || '').slice(0, 7);
-      if (i.status === 'paid' && pm.slice(0, 4) === String(dash.year)) {
-        series.closed[Number(pm.slice(5, 7)) - 1] += i.total_minor;
+      const month = monthIndex(pm);
+      if (i.status === 'paid' && pm.slice(0, 4) === String(dash.year) && month !== null) {
+        series.closed[month] += i.total_minor;
       }
     }
     // Imported invoices carry a reviewed historical settlement
@@ -932,8 +939,8 @@ export function chartSeriesByCurrency(invoices) {
     const openingPaid = i.imported?.opening_paid_minor || 0;
     if (openingPaid > 0) {
       const basis = String(i.document?.invoice_date || i.period_to || '').slice(0, 7);
-      const month = Number(basis.slice(5, 7)) - 1;
-      if (basis.slice(0, 4) === String(dash.year) && month >= 0 && month < 12) {
+      const month = monthIndex(basis);
+      if (basis.slice(0, 4) === String(dash.year) && month !== null) {
         series.closed[month] += openingPaid;
       }
     }
@@ -944,8 +951,9 @@ export function chartSeriesByCurrency(invoices) {
       // the invoice's period end — the same month the Open series already uses
       // for this invoice — rather than inventing a date.
       const wm = String(i.written_off_at || i.period_to).slice(0, 7);
-      if (wm.slice(0, 4) === String(dash.year)) {
-        series.closed[Number(wm.slice(5, 7)) - 1] += Math.max(i.total_minor - paidMinor, 0);
+      const month = monthIndex(wm);
+      if (wm.slice(0, 4) === String(dash.year) && month !== null) {
+        series.closed[month] += Math.max(i.total_minor - paidMinor, 0);
       }
     }
   }
@@ -1189,22 +1197,22 @@ function isPdfBody(blob, bytes) {
 /// `#ip-pdf-state` -- never a blank frame, and never the response as markup.
 async function renderPreviewPdf(inv) {
   const host = $('ip-pdf');
-  const state = $('ip-pdf-state');
+  const pdfState = $('ip-pdf-state');
   const seq = ++previewRenderSeq;
   host.textContent = '';
   releasePreviewPdfUrl();
-  state.hidden = false;
-  state.textContent = 'Loading invoice PDF…';
+  pdfState.hidden = false;
+  pdfState.textContent = 'Loading invoice PDF…';
   const id = inv.id;
   const retry = el('button', { type: 'button', cls: 'p-button', text: 'Retry preview', on: { click: () => renderPreviewPdf(inv) } });
   host.appendChild(retry);
   try {
-    const blob = await pdfDeadline(api.getBlob(`/invoices/${id}/pdf/preview`), 15000, 'The PDF request timed out. Retry preview.');
+    const blob = await pdfDeadline(api.getBlob(`/invoices/${seg(id)}/pdf/preview`), 15000, 'The PDF request timed out. Retry preview.');
     if (!previewRenderCurrent(seq, id)) return; // superseded by a newer selection
     const bytes = new Uint8Array(await pdfDeadline(blob.arrayBuffer()));
     if (!isPdfBody(blob, bytes)) {
-      state.textContent = `Preview unavailable — the server did not return a PDF (${blob.type || 'no content type'}).`;
-      state.hidden = false;
+      pdfState.textContent = `Preview unavailable — the server did not return a PDF (${blob.type || 'no content type'}).`;
+      pdfState.hidden = false;
       return;
     }
     // Re-wrapped with an explicit PDF type so the browser's own viewer renders
@@ -1227,12 +1235,12 @@ async function renderPreviewPdf(inv) {
     const dispose = await renderPdfDocument(viewer, bytes, () => previewRenderCurrent(seq, id));
     if (!previewRenderCurrent(seq, id)) { dispose(); return; }
     releasePdfDocument = dispose;
-    state.hidden = true;
-    state.textContent = '';
+    pdfState.hidden = true;
+    pdfState.textContent = '';
   } catch (err) {
     if (!previewRenderCurrent(seq, id)) return;
-    state.textContent = `Preview unavailable — ${err.message}`;
-    state.hidden = false;
+    pdfState.textContent = `Preview unavailable — ${err.message}`;
+    pdfState.hidden = false;
   }
 }
 
@@ -1263,14 +1271,14 @@ function timelineEntry(ev) {
 /// rather than leaving a fabricated entry behind.
 async function renderTimeline(inv) {
   const list = $('ip-timeline');
-  const state = $('ip-timeline-state');
+  const timelineState = $('ip-timeline-state');
   const seq = ++timelineRenderSeq;
   list.textContent = '';
-  state.hidden = true;
-  state.textContent = '';
+  timelineState.hidden = true;
+  timelineState.textContent = '';
   const id = inv.id;
   try {
-    const data = await api.get(`/invoices/${id}/timeline`);
+    const data = await api.get(`/invoices/${seg(id)}/timeline`);
     if (!timelineRenderCurrent(seq, id)) return;
     const events = data.events || [];
     // Import provenance is history, not a status: surface it as the oldest
@@ -1287,16 +1295,16 @@ async function renderTimeline(inv) {
     }
     previewTimeline = events;
     if (events.length === 0) {
-      state.textContent = 'No history yet.';
-      state.hidden = false;
+      timelineState.textContent = 'No history yet.';
+      timelineState.hidden = false;
       return;
     }
     for (const ev of events) list.appendChild(timelineEntry(ev));
   } catch (err) {
     if (!timelineRenderCurrent(seq, id)) return;
     previewTimeline = [];
-    state.textContent = `History unavailable — ${err.message}`;
-    state.hidden = false;
+    timelineState.textContent = `History unavailable — ${err.message}`;
+    timelineState.hidden = false;
   }
 }
 
@@ -1525,7 +1533,7 @@ export async function focusInvoice(id) {
   try {
     switchTab('tab-invoices');
     await refreshInvoices();
-    const inv = await api.get(`/invoices/${id}`);
+    const inv = await api.get(`/invoices/${seg(id)}`);
     await openInvoicePreview(inv, null);
   } catch (err) {
     announce(err.message);
@@ -1548,7 +1556,7 @@ export async function markInvoiceSent(inv) {
   const before = tracked ? previewTimeline.length : -1;
   let sentAt;
   try {
-    const res = await api.post(`/invoices/${inv.id}/sent`);
+    const res = await api.post(`/invoices/${seg(inv.id)}/sent`);
     sentAt = res.sent_at;
   } catch (err) {
     announce(err.status === 409
@@ -1571,7 +1579,7 @@ export async function removeInvoice(id) {
     'Delete invoice',
   ))) return;
   try {
-    await api.del(`/invoices/${id}`);
+    await api.del(`/invoices/${seg(id)}`);
     await refreshInvoices();
     announce('Invoice deleted.');
   } catch (err) {
@@ -1849,7 +1857,7 @@ export async function edLoadDefaults(force = false) {
   try {
     const [response, projects] = await Promise.all([
       api.get('/admin/invoice-template'),
-      customerId ? api.get(`/customers/${customerId}/projects`).catch(() => ({ projects: state.projectsByCustomer[customerId] || [] })) : Promise.resolve({ projects: [] }),
+      customerId ? api.get(`/customers/${seg(customerId)}/projects`).catch(() => ({ projects: state.projectsByCustomer[customerId] || [] })) : Promise.resolve({ projects: [] }),
     ]);
     if (ed.epoch !== epoch || ed.id !== draftId || $('ed-customer').value !== customerId || !$('invoice-editor').open) return;
     const beforeDefaults = edFingerprint();
@@ -1974,8 +1982,8 @@ async function edSaveBody(preview = false) {
       // visible as history. A draft is edited in place.
       const correction = Boolean(ed.originalStatus && ed.originalStatus !== 'draft');
       const updated = correction
-        ? await api.post(`/invoices/${ed.id}/revise`, payload)
-        : await api.put(`/invoices/${ed.id}`, payload);
+        ? await api.post(`/invoices/${seg(ed.id)}/revise`, payload)
+        : await api.put(`/invoices/${seg(ed.id)}`, payload);
       saved = updated;
       announce(correction
         ? `Correction ${updated.number} created (${updated.status}). The original stays in history.`
