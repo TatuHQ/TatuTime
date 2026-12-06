@@ -41,6 +41,21 @@ window.bootTest = {
   return { dom, context: dom.window.bootTest, document: dom.window.document };
 }
 
+test('every ARIA reference resolves in the booted document (#578)', async () => {
+  const { dom, document } = makeDom(BOOT_STUB);
+  await waitFor(() => document.documentElement.dataset.booted === 'ready', {
+    message: 'the app to boot before checking ARIA references',
+  });
+  for (const attr of ['aria-labelledby', 'aria-controls', 'aria-describedby']) {
+    for (const node of document.querySelectorAll(`[${attr}]`)) {
+      for (const id of node.getAttribute(attr).split(/\s+/).filter(Boolean)) {
+        assert.ok(document.getElementById(id), `${node.tagName} ${attr}="${id}" resolves`);
+      }
+    }
+  }
+  dom.window.close();
+});
+
 test('the invoice chart renders real bar heights via el() style (#188)', () => {
   const { dom, context, document } = makeDom();
   const invoices = [

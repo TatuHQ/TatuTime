@@ -312,10 +312,6 @@ test('every ARIA reference resolves to a real id', () => {
       }
     }
   }
-  // The recurring-schedules section names itself from its heading (#578).
-  const recurring = document.querySelector('[aria-labelledby="recurring-title"]');
-  assert.ok(recurring);
-  assert.equal(recurring.querySelector('h2').id, 'recurring-title');
 });
 
 test('the bespoke tab skins are retired in favour of the p-tabs adapter (#232 inc 5)', () => {

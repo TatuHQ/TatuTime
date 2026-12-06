@@ -606,10 +606,10 @@ async function refreshWeekBody() {
   weekState.rowKeys = new Set(byKey.keys()); // what "Add row" must not offer again (#127)
 
   const table = $('week-table');
-  table.textContent = '';
-  table.appendChild(
-    el('caption', { cls: 'sr-only', text: 'Week grid: hours per project and day' }),
-  );
+  // The caption is static markup and must survive every re-render (#582).
+  for (const child of [...table.children]) {
+    if (child.tagName !== 'CAPTION') child.remove();
+  }
 
   const htr = el('tr', {}, [
     el('th', { attrs: { scope: 'col' }, text: 'Project' }),
