@@ -77,6 +77,29 @@ test('a superseded category failure does not announce (#580)', async () => {
   dom.window.close();
 });
 
+test('when both overlapping category refreshes fail, only the newest announces (#580)', async () => {
+  const { dom, context, document } = makeDom();
+  const pending = [];
+  context.api.get = (path) => {
+    if (path === '/categories') {
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    }
+    return Promise.resolve({});
+  };
+  const first = context.refreshCategories();
+  const second = context.refreshCategories();
+  await yieldToEventLoop();
+  pending[1].reject(new Error('newer failure'));
+  await second;
+  pending[0].reject(new Error('older failure'));
+  await first;
+  const text = document.getElementById('live-region').textContent;
+  assert.equal((text.match(/Categories could not be loaded/g) || []).length, 1,
+    'only the current refresh may announce');
+  assert.match(text, /newer failure/);
+  dom.window.close();
+});
+
 test('FX 503 fx_unavailable stays silent while other failures announce (#580)', async () => {
   const { dom, context, document } = makeDom();
   context.api.get = async (path) => {
@@ -101,6 +124,20 @@ test('FX 503 fx_unavailable stays silent while other failures announce (#580)', 
   };
   await context.fetchRate('EUR', 'GBP');
   assert.match(document.getElementById('live-region').textContent, /Exchange rate lookup failed/);
+  // An unsupported pair (4xx) is a normal "no rate", not an incident.
+  context.api.get = async (path) => {
+    if (path.startsWith('/fx')) {
+      const err = new Error('pair not in table');
+      err.status = 422;
+      err.payload = { error: { code: 'validation_failed' } };
+      throw err;
+    }
+    return {};
+  };
+  const before = document.getElementById('live-region').textContent;
+  assert.equal(await context.fetchRate('EUR', 'XXX'), null);
+  assert.equal(document.getElementById('live-region').textContent, before,
+    'an unsupported pair must not announce');
   dom.window.close();
 });
 

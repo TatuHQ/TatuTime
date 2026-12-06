@@ -527,7 +527,7 @@ export async function openProjectsFor(cid) {
   // behind in the Projects section would otherwise make the target look empty.
   state.projectsStatus = '';
   switchTab('tab-projects');
-  await refreshWithNotice('Projects', async () => {
+  return refreshWithNotice('Projects', async () => {
     await loadCustomers();
     await refreshProjectTable();
   });
@@ -757,7 +757,7 @@ export async function openTasksFor(cid, pcode) {
   // children, not a request to keep an unrelated status filter.
   state.tasksStatus = '';
   switchTab('tab-tasks');
-  await refreshWithNotice('Tasks', async () => {
+  return refreshWithNotice('Tasks', async () => {
     await loadCustomers();
     await refreshTaskTable();
   });

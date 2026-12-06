@@ -62,7 +62,9 @@ export async function fetchRate(from, to) {
     // or auth/network failure is not the same thing; surface it instead of
     // inviting a hand-typed guess. `api.requestFailure` stores the parsed body
     // on `err.payload`, so the code is under payload.error.code.
-    if (!isFxUnavailable(err)) {
+    const status = err?.status;
+    const transportOrServer = status === 0 || status === 401 || status === 403 || status >= 500;
+    if (!isFxUnavailable(err) && transportOrServer) {
       announce(`Exchange rate lookup failed (${err?.message || String(err)}). Enter the rate by hand.`);
     }
     return null;
