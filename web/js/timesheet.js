@@ -607,6 +607,9 @@ async function refreshWeekBody() {
 
   const table = $('week-table');
   table.textContent = '';
+  table.appendChild(
+    el('caption', { cls: 'sr-only', text: 'Week grid: hours per project and day' }),
+  );
 
   const htr = el('tr', {}, [
     el('th', { attrs: { scope: 'col' }, text: 'Project' }),

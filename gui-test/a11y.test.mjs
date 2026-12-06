@@ -295,11 +295,27 @@ test('every tablist adopts the official p-tabs vocabulary with the full ARIA tab
       assert.ok(panel, `${tab.id} points at a panel`);
       assert.equal(panel.getAttribute('role'), 'tabpanel', `${tab.id} controls a tabpanel`);
       assert.equal(panel.getAttribute('aria-labelledby'), tab.id, `${tab.id} gives its panel its name`);
+      assert.equal(panel.getAttribute('tabindex'), '0', `${tab.id}'s panel is keyboard-focusable`);
     }
     const tabStops = tabs.filter((tab) => tab.tabIndex === 0);
     assert.equal(tabStops.length, 1, `${name} keeps a roving tabindex (one tab stop)`);
     assert.equal(tabStops[0].getAttribute('aria-selected'), 'true', `${name}'s tab stop is the selected tab`);
   }
+});
+
+test('every ARIA reference resolves to a real id', () => {
+  const document = new JSDOM(html).window.document;
+  for (const attr of ['aria-labelledby', 'aria-controls', 'aria-describedby']) {
+    for (const node of document.querySelectorAll(`[${attr}]`)) {
+      for (const id of node.getAttribute(attr).split(/\s+/).filter(Boolean)) {
+        assert.ok(document.getElementById(id), `${node.tagName} ${attr}="${id}" resolves`);
+      }
+    }
+  }
+  // The recurring-schedules section names itself from its heading (#578).
+  const recurring = document.querySelector('[aria-labelledby="recurring-title"]');
+  assert.ok(recurring);
+  assert.equal(recurring.querySelector('h2').id, 'recurring-title');
 });
 
 test('the bespoke tab skins are retired in favour of the p-tabs adapter (#232 inc 5)', () => {

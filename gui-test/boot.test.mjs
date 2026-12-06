@@ -597,6 +597,9 @@ test('week column headers mirror the day box and drop the "This week" prefix (#1
     'the date leads the header cell like the Day view');
   assert.equal(document.getElementById('week-label').textContent, '01 Jun \u2013 07 Jun 2026',
     'the week label no longer prefixes "This week"');
+  assert.equal(document.querySelector('#week-table caption').textContent,
+    'Week grid: hours per project and day',
+    'the grid has an accessible caption (#582)');
   dom.window.close();
 });
 

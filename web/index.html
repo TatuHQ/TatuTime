@@ -859,7 +859,7 @@
             <summary>Advanced billing tools: recurring schedules and retainers</summary>
             <div class="advanced-billing-grid">
               <section class="advanced-billing-section" aria-labelledby="recurring-title">
-                <h2>Recurring schedules</h2>
+                <h2 id="recurring-title">Recurring schedules</h2>
                 <p class="p-form-help-text">The daily scheduler generates a draft invoice when a period closes
                   for each <strong>active</strong> schedule. Paused schedules wait where they left off. Generated drafts
                   still need an explicit Issue.</p>
@@ -1526,7 +1526,7 @@
                 </div>
                 <p id="import-status" class="p-form-help-text" role="status" aria-live="polite"></p>
                 <p id="import-batch-label" class="p-form-help-text"></p>
-                <div id="import-panel-time" role="tabpanel" aria-labelledby="import-tab-time">
+                <div id="import-panel-time" role="tabpanel" aria-labelledby="import-tab-time" tabindex="0">
                   <p class="p-form-help-text">Detailed time CSV (max 1 MiB). Time first: it creates the customers,
                     projects and tasks the other imports map onto.</p>
                   <div class="p-form__group"><label class="p-form__label" for="import-time-file">Time CSV (max
@@ -1535,7 +1535,7 @@
                     <button type="button" id="import-time-upload">Upload time CSV</button>
                   </div>
                 </div>
-                <div id="import-panel-expenses" role="tabpanel" aria-labelledby="import-tab-expenses" hidden>
+                <div id="import-panel-expenses" role="tabpanel" aria-labelledby="import-tab-expenses" tabindex="0" hidden>
                   <p class="p-form-help-text">Expense CSV (max 1 MiB). Import expense categories and people after the
                     time batch has created its references.</p>
                   <div class="p-form__group"><label class="p-form__label" for="import-expenses-file">Expense CSV (max
@@ -1544,7 +1544,7 @@
                     <button type="button" id="import-expenses-upload">Upload expense CSV</button>
                   </div>
                 </div>
-                <div id="import-panel-invoices" role="tabpanel" aria-labelledby="import-tab-invoices" hidden>
+                <div id="import-panel-invoices" role="tabpanel" aria-labelledby="import-tab-invoices" tabindex="0" hidden>
                   <p class="p-form-help-text">Invoice ZIP (max 5 MiB). Invoice cards are filled from each PDF; the batch
                     needs the customers created by the earlier imports.</p>
                   <div class="p-form__group"><label class="p-form__label" for="import-invoices-file">Invoice ZIP (max
