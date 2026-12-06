@@ -187,7 +187,7 @@ async function loadOptions(force = false) {
         };
         optionsLoaded = true;
     } catch (err) {
-        if (err?.name === 'AbortError') return;
+        if (signal.aborted || seq !== optionsSeq || err?.name === 'AbortError') return;
         throw err;
     } finally {
         if (optionsController === controller) optionsController = null;
@@ -749,6 +749,7 @@ async function withWorkspace(label, run) {
 
 export async function newBatch() {
     return singleFlight($('import-new'), () => withWorkspace('New batch', async () => {
+        previewSeq();
         clearError();
         try {
             await loadOptions(true);
@@ -767,6 +768,7 @@ export async function newBatch() {
 
 export async function openBatch(id) {
     return withWorkspace('Open batch', async () => {
+        previewSeq();
         clearError();
         resetPreview();
         $('import-commit').disabled = true;

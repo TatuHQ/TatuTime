@@ -148,7 +148,7 @@ async function submitCategory(evt, scope) {
         ? await api.put(`/categories/${seg(id)}`, body)
         : await api.post('/categories', body);
       if (scope === 'expense') {
-        const name = saved.name || $('expense-category-name').value.trim();
+        const name = saved.name;
         resetCategoryForm('expense');
         const dialog = $('expense-category-dialog');
         if (dialog.open) dialog.close();
