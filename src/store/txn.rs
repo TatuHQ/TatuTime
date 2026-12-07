@@ -365,7 +365,8 @@ impl Store {
         schedule: &RecurringSchedule,
     ) -> Result<Invoice, StoreError> {
         let _guard = self.write_lock()?;
-        let invoice = self.create_invoice_inner(invoice)?;
+        // Pre-checks that do not depend on the invoice run before it is
+        // persisted, so a failure here leaves nothing to roll back.
         // QA-05: an advancing schedule is normally an existing document, but a
         // missing one would be a *new* collection member — honour the cap.
         if !self
@@ -375,10 +376,20 @@ impl Store {
             self.ensure_capacity::<RecurringSchedule>()?;
         }
         std::fs::create_dir_all(self.root.join("schedules"))?;
-        write_json(
+        let invoice = self.create_invoice_inner(invoice)?;
+        if let Err(error) = write_json(
             &self.doc_path::<RecurringSchedule>(&schedule.id.to_string()),
             schedule,
-        )?;
+        ) {
+            // The invoice is already on disk (and the number ledger advanced).
+            // Roll the document back so the next tick cannot draft the same
+            // period twice; the sequence stays advanced because a number is
+            // never reused (review B3). Best-effort: the schedule error is the
+            // one the caller must see.
+            let _ = self.remove_doc_locked::<Invoice>(&invoice.id.to_string());
+            let _ = self.unindex_invoice_locked(&invoice.id.to_string());
+            return Err(error);
+        }
         Ok(invoice)
     }
 
@@ -868,6 +879,51 @@ mod txn_tests {
             store
                 .write_off_invoice(inv.id, "again".into(), Timestamp::now())
                 .is_err()
+        );
+    }
+
+    /// #611: the recurring path writes the invoice and then the schedule. If
+    /// the schedule write fails, the draft must not survive — otherwise the
+    /// next tick re-drafts the same period and both can be issued.
+    #[test]
+    fn a_failed_schedule_write_rolls_back_the_draft() {
+        use crate::domain::{Cadence, RecurMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        let schedule = RecurringSchedule {
+            id: Uuid::new_v4(),
+            customer_id: Uuid::new_v4(),
+            cadence: Cadence::Monthly,
+            mode: RecurMode::Time,
+            retainer_amount_minor: 0,
+            currency: Currency("EUR".into()),
+            active: true,
+            last_period_end: None,
+            created_at: crate::time::utc_timestamp(2026, 10, 1, 0, 0, 0),
+        };
+        // A directory at the schedule's document path makes the rename after
+        // the invoice has been persisted fail, exercising the rollback.
+        std::fs::create_dir_all(store.root().join("schedules")).unwrap();
+        std::fs::create_dir(
+            store
+                .root()
+                .join("schedules")
+                .join(format!("{}.json", schedule.id)),
+        )
+        .unwrap();
+
+        let draft = invoice();
+        let err = store
+            .create_invoice_and_advance(draft, &schedule)
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Io(_)),
+            "unexpected error: {err:?}"
+        );
+        assert!(
+            store.list_invoices().unwrap().is_empty(),
+            "the draft must be rolled back when the schedule write fails"
         );
     }
 }
