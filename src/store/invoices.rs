@@ -569,7 +569,11 @@ mod invoice_seq_tests {
 
         store.delete_invoice(revision.id).unwrap();
         assert!(store.get_invoice(revision.id).unwrap().is_none());
-        assert!(store.get_invoice(original.id).unwrap().is_some());
+        let original_after = store.get_invoice(original.id).unwrap().unwrap();
+        assert!(
+            original_after.is_superseded(),
+            "the failed repair must leave the original marked superseded"
+        );
     }
 
     fn prefixed_draft(store: &Store, prefix: &str) -> Invoice {

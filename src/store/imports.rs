@@ -1066,8 +1066,11 @@ impl Store {
     }
 
     /// Sidecars the commit mutates. Their previous bytes are journaled and
-    /// restored on rollback, so an index cannot point at a removed record and
-    /// a retry cannot observe an advanced number ledger.
+    /// restored on rollback, so the entry/expense indexes cannot point at a
+    /// removed record and a retry cannot observe an advanced number ledger.
+    /// The invoice number index is deliberately not journaled (#612): it is a
+    /// hint that the read path rebuilds, so a stale entry after a rollback is
+    /// harmless.
     fn import_sidecar_paths(&self) -> Vec<PathBuf> {
         // The number index is a hint (#612): the read path rebuilds it from the
         // documents, so it is deliberately not journaled. A directory or a
@@ -1102,6 +1105,16 @@ impl Store {
 
     fn restore_import_sidecars(&self, sidecars: &[JournalFile]) -> Result<(), StoreError> {
         for sidecar in sidecars {
+            // A journal serialized before #612 can still name the invoice
+            // number index. It is a hint now: skip it so an old `Prepared`
+            // journal can never fail boot recovery on that path.
+            if sidecar.path.ends_with(".idx.numbers.json") {
+                tracing::debug!(
+                    path = %sidecar.path,
+                    "skipping an invoice hint from an older import journal"
+                );
+                continue;
+            }
             let path = self.root.join(&sidecar.path);
             match &sidecar.bytes {
                 Some(bytes) => write_bytes_atomic(&path, bytes)?,
