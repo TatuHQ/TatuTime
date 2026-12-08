@@ -85,7 +85,10 @@ impl Store {
         let id = invoice.id.to_string();
         idx.retain(|_, v| v != &id);
         idx.insert(invoice.number.clone(), id);
-        if let Err(error) = write_json(&self.invoice_index_path(), &idx) {
+        if let Err(error) = std::fs::create_dir_all(self.doc_dir::<Invoice>())
+            .map_err(StoreError::from)
+            .and_then(|()| write_json(&self.invoice_index_path(), &idx))
+        {
             tracing::warn!(
                 error = %error,
                 "invoice number index write failed; the scan remains authoritative"

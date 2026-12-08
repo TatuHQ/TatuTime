@@ -940,6 +940,13 @@ mod txn_tests {
             store.find_invoice_by_number("INV-0001").unwrap().is_none(),
             "the number index entry must be removed"
         );
+        let index = store.root().join("invoices").join(".idx.numbers.json");
+        let entries: std::collections::HashMap<String, String> =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        assert!(
+            !entries.values().any(|id| id == &draft_id.to_string()),
+            "the hint must not point at the rolled-back draft"
+        );
         assert!(
             store.list_invoices().unwrap().is_empty(),
             "the draft must be rolled back when the schedule write fails"

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const FORBIDDEN: &[&str] = &[
     "put_", "delete_", "update_", "create_", "ensure_", "mark_", "commit_", "remove_", "rename_",
-    "reset_", "write_", "list_", "merged_", "has_",
+    "reset_", "write_", "list_", "merged_", "has_", "find_",
 ];
 const ALLOWED: &[&str] = &["root", "clone", "data_dir"];
 
