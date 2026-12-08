@@ -369,14 +369,10 @@ impl Store {
         // persisted, so a failure here leaves nothing to roll back.
         // QA-05: an advancing schedule is normally an existing document, but a
         // missing one would be a *new* collection member — honour the cap.
-        if !self
-            .doc_path::<RecurringSchedule>(&schedule.id.to_string())
-            .exists()
-        {
-            self.ensure_capacity::<RecurringSchedule>()?;
-        }
+        self.ensure_capacity_for_new::<RecurringSchedule>(&schedule.id.to_string())?;
         std::fs::create_dir_all(self.root.join("schedules"))?;
         let invoice = self.create_invoice_inner(invoice)?;
+        let invoice_id = invoice.id.to_string();
         if let Err(error) = write_json(
             &self.doc_path::<RecurringSchedule>(&schedule.id.to_string()),
             schedule,
@@ -384,10 +380,23 @@ impl Store {
             // The invoice is already on disk (and the number ledger advanced).
             // Roll the document back so the next tick cannot draft the same
             // period twice; the sequence stays advanced because a number is
-            // never reused (review B3). Best-effort: the schedule error is the
-            // one the caller must see.
-            let _ = self.remove_doc_locked::<Invoice>(&invoice.id.to_string());
-            let _ = self.unindex_invoice_locked(&invoice.id.to_string());
+            // never reused (review B3). The schedule error is the one the
+            // caller must see, but a failed rollback is a data-integrity
+            // problem of its own and must be visible in the log.
+            if let Err(e) = self.remove_doc_locked::<Invoice>(&invoice_id) {
+                tracing::warn!(
+                    invoice = %invoice_id,
+                    error = %e,
+                    "recurring rollback could not remove the draft; it may be drafted again"
+                );
+            }
+            if let Err(e) = self.unindex_invoice_locked(&invoice_id) {
+                tracing::warn!(
+                    invoice = %invoice_id,
+                    error = %e,
+                    "recurring rollback could not clear the invoice number index"
+                );
+            }
             return Err(error);
         }
         Ok(invoice)
@@ -564,7 +573,7 @@ impl Store {
 #[cfg(test)]
 mod txn_tests {
     use super::*;
-    use crate::domain::{Currency, InvoiceLine, InvoiceStatus, LineKind};
+    use crate::domain::{Cadence, Currency, InvoiceLine, InvoiceStatus, LineKind, RecurMode};
 
     // Fixed due date shared by every issue test: assertions on due-date
     // propagation stay stable while each test varies only the transition.
@@ -887,8 +896,6 @@ mod txn_tests {
     /// next tick re-drafts the same period and both can be issued.
     #[test]
     fn a_failed_schedule_write_rolls_back_the_draft() {
-        use crate::domain::{Cadence, RecurMode};
-
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("data")).unwrap();
         let schedule = RecurringSchedule {
@@ -914,12 +921,29 @@ mod txn_tests {
         .unwrap();
 
         let draft = invoice();
+        let draft_id = draft.id;
         let err = store
             .create_invoice_and_advance(draft, &schedule)
             .unwrap_err();
         assert!(
             matches!(err, StoreError::Io(_)),
             "unexpected error: {err:?}"
+        );
+        // Prove the invoice was actually persisted before the rollback: the
+        // number ledger advanced. Without this the test would pass even if the
+        // failure happened before anything was written.
+        assert_eq!(
+            read_json::<u64>(&store.root().join("invoices/.seq.json")).unwrap(),
+            Some(1),
+            "the invoice must have been numbered and persisted before the rollback"
+        );
+        assert!(
+            store.get_invoice(draft_id).unwrap().is_none(),
+            "the draft document must be removed"
+        );
+        assert!(
+            store.find_invoice_by_number("INV-0001").unwrap().is_none(),
+            "the number index entry must be removed"
         );
         assert!(
             store.list_invoices().unwrap().is_empty(),
