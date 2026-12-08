@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::time::*;
@@ -30,12 +29,13 @@ impl Store {
     /// (#34), which know the invoice by its human number: the number index
     /// turns that scan into one lookup (#102).
     pub fn find_invoice_by_number(&self, number: &str) -> Result<Option<Invoice>, StoreError> {
-        let idx = read_json::<HashMap<String, String>>(&self.invoice_index_path())?;
+        let idx = self.read_invoice_index();
         if let Some(id) = idx
             .as_ref()
             .and_then(|m| m.get(number))
             .and_then(|s| Uuid::parse_str(s).ok())
             && let Some(invoice) = self.get_invoice(id)?
+            && !invoice.is_superseded()
             && invoice.number == number
         {
             return Ok(Some(invoice));
@@ -60,9 +60,16 @@ impl Store {
                 found = Some(inv);
             }
         }
-        // A hit through the scan means the fast path missed: rebuild.
-        if found.is_some() {
-            self.rebuild_invoice_index()?;
+        // A scan hit means the fast path missed; a missing/corrupt hint must be
+        // healed even when the number does not exist, or every later lookup
+        // pays the scan. A heal failure never fails the read (#612).
+        if (found.is_some() || idx.is_none())
+            && let Err(error) = self.rebuild_invoice_index()
+        {
+            tracing::warn!(
+                error = %error,
+                "invoice number index rebuild failed; the scan remains authoritative"
+            );
         }
         Ok(found)
     }
@@ -76,7 +83,8 @@ impl Store {
         std::fs::create_dir_all(self.doc_dir::<Invoice>())?;
         write_json(&self.doc_path::<Invoice>(&invoice.id.to_string()), invoice)?;
         self.invalidate_lock_snapshot();
-        self.index_invoice_locked(invoice)
+        self.index_invoice_locked(invoice);
+        Ok(())
     }
 
     pub fn delete_invoice(&self, id: Uuid) -> Result<(), StoreError> {
@@ -85,41 +93,77 @@ impl Store {
         self.remove_doc_locked::<Invoice>(&id.to_string())?;
         // #113: the invoice JSON is the record of authority — when it goes,
         // its archived PDF goes in the same transactional write (#52 logs it).
+        // Every step below runs after the document is already gone, so a
+        // failure is logged rather than returned: an Err would invite a retry
+        // that can only 404, and the removal is already done (#612).
         let pdf = self.invoice_pdf_path(&id.to_string());
-        if pdf.exists() {
-            std::fs::remove_file(&pdf)?;
+        if pdf.exists()
+            && let Err(error) = std::fs::remove_file(&pdf)
+        {
+            tracing::warn!(
+                path = %pdf.display(),
+                error = %error,
+                "deleted invoice left its archived PDF behind"
+            );
         }
         // The per-invoice timeline describes a document that no longer exists:
         // drop the dot-file sidecar with the invoice it narrates.
         let timeline = self.invoice_timeline_path(id);
-        if timeline.exists() {
-            std::fs::remove_file(&timeline)?;
+        if timeline.exists()
+            && let Err(error) = std::fs::remove_file(&timeline)
+        {
+            tracing::warn!(
+                path = %timeline.display(),
+                error = %error,
+                "deleted invoice left its timeline sidecar behind"
+            );
         }
         // Deleting a draft/correction revision must not leave a dangling link
         // on the original: clear `superseded_by` so it becomes active again.
         if let Some(original_id) = stored.as_ref().and_then(|invoice| invoice.supersedes) {
             let original_path = self.doc_path::<Invoice>(&original_id.to_string());
-            if let Some(mut original) = read_json::<Invoice>(&original_path)?
-                && original.superseded_by == Some(id)
-            {
-                original.superseded_by = None;
-                write_json(&original_path, &original)?;
-                self.index_invoice_locked(&original)?;
+            match read_json::<Invoice>(&original_path) {
+                Ok(Some(mut original)) if original.superseded_by == Some(id) => {
+                    original.superseded_by = None;
+                    if let Err(error) = write_json(&original_path, &original) {
+                        tracing::warn!(
+                            error = %error,
+                            "deleted invoice could not clear the original's superseded_by link"
+                        );
+                    }
+                    self.index_invoice_locked(&original);
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    error = %error,
+                    "deleted invoice could not read the original to clear superseded_by"
+                ),
             }
         }
         // Deleting a superseded original leaves its revision active: drop the
         // now-dangling `supersedes` link so the revision is a plain invoice.
         if let Some(revision_id) = stored.as_ref().and_then(|invoice| invoice.superseded_by) {
             let revision_path = self.doc_path::<Invoice>(&revision_id.to_string());
-            if let Some(mut revision) = read_json::<Invoice>(&revision_path)?
-                && revision.supersedes == Some(id)
-            {
-                revision.supersedes = None;
-                write_json(&revision_path, &revision)?;
-                self.index_invoice_locked(&revision)?;
+            match read_json::<Invoice>(&revision_path) {
+                Ok(Some(mut revision)) if revision.supersedes == Some(id) => {
+                    revision.supersedes = None;
+                    if let Err(error) = write_json(&revision_path, &revision) {
+                        tracing::warn!(
+                            error = %error,
+                            "deleted invoice could not clear the revision's supersedes link"
+                        );
+                    }
+                    self.index_invoice_locked(&revision);
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    error = %error,
+                    "deleted invoice could not read the revision to clear supersedes"
+                ),
             }
         }
-        self.unindex_invoice_locked(&id.to_string())
+        self.unindex_invoice_locked(&id.to_string());
+        Ok(())
     }
 
     /// Replace a DRAFT document wholesale (#143 draft editing): identity
@@ -150,7 +194,7 @@ impl Store {
         updated.status = InvoiceStatus::Draft;
         updated.issued_at = None;
         write_json(&path, &updated)?;
-        self.index_invoice_locked(&updated)?;
+        self.index_invoice_locked(&updated);
         Ok(updated)
     }
 
@@ -278,7 +322,7 @@ impl Store {
             write_json(&path, &sequences)?;
             invoice.number = format!("{prefix}-{next:03}");
             write_json(&self.doc_path::<Invoice>(&invoice.id.to_string()), &invoice)?;
-            self.index_invoice_locked(&invoice)?;
+            self.index_invoice_locked(&invoice);
             return Ok(invoice);
         }
         let seq_path = self.root.join("invoices").join(".seq.json");
@@ -310,7 +354,7 @@ impl Store {
         write_json(&seq_path, &n)?;
         invoice.number = format!("INV-{n:04}");
         write_json(&self.doc_path::<Invoice>(&invoice.id.to_string()), &invoice)?;
-        self.index_invoice_locked(&invoice)?;
+        self.index_invoice_locked(&invoice);
         Ok(invoice)
     }
 }
@@ -383,6 +427,69 @@ mod invoice_seq_tests {
         assert_eq!(c.number, "INV-0003", "numbers must not be recycled");
         // The counter file is not mistaken for an invoice document.
         assert_eq!(store.list_invoices().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_corrupt_number_index_never_fails_a_lookup_and_is_healed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        let inv = store.create_invoice(draft("_")).unwrap();
+        let index = store.root().join("invoices").join(".idx.numbers.json");
+        std::fs::write(&index, b"{not json").unwrap();
+
+        let found = store.find_invoice_by_number(&inv.number).unwrap();
+        assert_eq!(found.map(|invoice| invoice.id), Some(inv.id));
+
+        let healed: std::collections::HashMap<String, String> =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        assert_eq!(
+            healed.get(&inv.number),
+            Some(&inv.id.to_string()),
+            "the read must heal the hint"
+        );
+    }
+
+    #[test]
+    fn a_corrupt_number_index_never_fails_a_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        std::fs::create_dir_all(store.root().join("invoices")).unwrap();
+        std::fs::write(
+            store.root().join("invoices").join(".idx.numbers.json"),
+            b"[]",
+        )
+        .unwrap();
+
+        let inv = store.create_invoice(draft("_")).unwrap();
+        assert_eq!(inv.number, "INV-0001");
+        assert!(store.get_invoice(inv.id).unwrap().is_some());
+        assert_eq!(
+            store
+                .find_invoice_by_number("INV-0001")
+                .unwrap()
+                .map(|invoice| invoice.id),
+            Some(inv.id)
+        );
+    }
+
+    #[test]
+    fn a_failed_index_write_does_not_fail_the_create() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        // A directory at the hint's path makes the atomic rename fail.
+        std::fs::create_dir_all(store.root().join("invoices").join(".idx.numbers.json")).unwrap();
+
+        let inv = store.create_invoice(draft("_")).unwrap();
+        assert_eq!(inv.number, "INV-0001");
+        assert!(store.get_invoice(inv.id).unwrap().is_some());
+        assert_eq!(
+            store
+                .find_invoice_by_number("INV-0001")
+                .unwrap()
+                .map(|invoice| invoice.id),
+            Some(inv.id),
+            "the authoritative scan must still answer"
+        );
     }
 
     fn prefixed_draft(store: &Store, prefix: &str) -> Invoice {

@@ -230,8 +230,8 @@ impl Store {
             self.invalidate_lock_snapshot();
             return Err(error);
         }
-        self.index_invoice_locked(&original)?;
-        self.index_invoice_locked(&revision)?;
+        self.index_invoice_locked(&original);
+        self.index_invoice_locked(&revision);
         Ok(revision)
     }
 
@@ -391,13 +391,7 @@ impl Store {
                     "recurring rollback could not remove the draft; it may be drafted again"
                 );
             }
-            if let Err(e) = self.unindex_invoice_locked(&invoice_id) {
-                tracing::warn!(
-                    invoice = %invoice_id,
-                    error = %e,
-                    "recurring rollback could not clear the invoice number index"
-                );
-            }
+            self.unindex_invoice_locked(&invoice_id);
             return Err(error);
         }
         Ok(invoice)

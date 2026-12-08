@@ -1016,7 +1016,7 @@ impl Store {
                 });
                 write_json(&self.doc_path::<Invoice>(&invoice.id.to_string()), invoice)?;
                 self.invalidate_lock_snapshot();
-                self.index_invoice_locked(invoice)?;
+                self.index_invoice_locked(invoice);
                 self.advance_invoice_high_water(&invoice.number)?;
             }
             Ok(ImportCommitOutcome {
