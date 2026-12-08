@@ -358,7 +358,8 @@ impl Store {
 
     /// Create the numbered invoice **and** advance the schedule under one
     /// lock (review B2): either both happen or neither, so a failed write
-    /// can never double-bill a period or silently skip it.
+    /// can never double-bill a period or silently skip it. (The
+    /// document→index pairing inside `create_invoice_inner` is #612.)
     pub fn create_invoice_and_advance(
         &self,
         invoice: Invoice,
@@ -933,7 +934,7 @@ mod txn_tests {
         // number ledger advanced. Without this the test would pass even if the
         // failure happened before anything was written.
         assert_eq!(
-            read_json::<u64>(&store.root().join("invoices/.seq.json")).unwrap(),
+            read_json::<u64>(&store.root().join("invoices").join(".seq.json")).unwrap(),
             Some(1),
             "the invoice must have been numbered and persisted before the rollback"
         );
