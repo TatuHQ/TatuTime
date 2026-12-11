@@ -214,7 +214,8 @@ impl VaultSlot {
         self.read().clone()
     }
 
-    /// Replace the boot state (enable/disable/regenerate).
+    /// Replace the boot state (enable/disable/regenerate). Callers must hold
+    /// `gate()` so a concurrent secret write cannot observe the swap.
     pub fn install(&self, boot: VaultBoot) {
         *write_lock(&self.inner) = boot;
     }
@@ -966,6 +967,10 @@ mod tests {
         slot.install(boot);
 
         let held = slot.gate();
+        assert!(matches!(
+            slot.gate.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let writer = {
             let slot = slot.clone();

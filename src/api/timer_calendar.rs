@@ -243,7 +243,6 @@ pub struct OAuthCallbackQuery {
 /// OAuth callback for the calendar consent flow (#36). Validates the CSRF
 /// state, exchanges the code, and stores tokens in the vault — they are never
 /// echoed back or logged.
-#[allow(clippy::unused_async)] // axum handler shape
 pub async fn calendar_oauth_callback(
     State(app): State<AppState>,
     Query(q): Query<OAuthCallbackQuery>,
@@ -285,13 +284,8 @@ pub async fn calendar_oauth_callback(
         )
     };
     // The code exchange is a live provider call; run it off the async core.
-    let (provider2, code2, cid, cs, red) = (
-        provider.clone(),
-        code.clone(),
-        client_id.clone(),
-        client_secret.clone(),
-        redirect.clone(),
-    );
+    let (provider2, code2, cid, cs, red) =
+        (provider.clone(), code, client_id, client_secret, redirect);
     let tokens = blocking("oauth exchange", move || {
         crate::calendar_oauth::exchange_code(&provider2, &code2, &cid, &cs, &red).map_err(|_| {
             ApiError::new(
@@ -307,32 +301,45 @@ pub async fn calendar_oauth_callback(
     // disable may have landed while the provider call was in flight; writing
     // through a stale handle would encrypt `secrets.bin` under a key that is no
     // longer installed (#615). `put_many` stores every entry in one encrypted
-    // write, so a failure leaves no partial tokens.
+    // write, so nothing partial reaches disk.
     let mut entries = vec![
         (format!("calendar.{provider}.access_token"), access),
         ("calendar.provider".to_string(), provider.clone()),
     ];
     if !refresh.is_empty() {
-        entries.insert(1, (format!("calendar.{provider}.refresh_token"), refresh));
+        entries.push((format!("calendar.{provider}.refresh_token"), refresh));
     }
     let vault_slot = app.vault.clone();
     blocking("calendar token store", move || {
-        let _gate = vault_slot.gate();
-        let vault = vault_slot.get().ok_or_else(|| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "no_vault",
-                "secret vault is not enabled (set TATU_SECRET_KEY)",
-            )
-        })?;
-        vault
-            .put_many(&entries)
-            .map_err(|_| ApiError::internal("vault write failed".into()))
+        store_calendar_tokens(&vault_slot, &entries)
     })
     .await?;
-    app.audit
-        .record("calendar_oauth", &provider, app.clock.now());
+    record_audit(&app, "calendar_oauth", &provider).await;
     Ok(Json(serde_json::json!({ "connected": provider })).into_response())
+}
+
+/// Store a calendar token set through the **currently installed** vault, under
+/// the lifecycle gate. The slot is re-resolved only after the gate is held, so
+/// a regenerate/disable that landed during the provider exchange cannot leave
+/// `secrets.bin` encrypted under a key that is no longer installed (#615).
+fn store_calendar_tokens(
+    slot: &crate::vault::VaultSlot,
+    entries: &[(String, String)],
+) -> Result<(), ApiError> {
+    let _gate = slot.gate();
+    let vault = slot.get().ok_or_else(|| {
+        // Belt-and-braces: phase A read the client credentials from a vault
+        // that therefore has keys, and disable/regenerate refuse while any key
+        // exists. This branch only fires for an enabled-but-empty slot.
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no_vault",
+            "secret vault is not enabled (set TATU_SECRET_KEY)",
+        )
+    })?;
+    vault
+        .put_many(entries)
+        .map_err(|e| ApiError::internal(format!("vault write failed: {e}")))
 }
 
 fn provider_env(provider: &str, suffix: &str) -> String {
@@ -487,4 +494,50 @@ pub async fn delete_schedule(State(app): State<AppState>, Path(id): Path<Uuid>) 
     })
     .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::{DisabledReason, VaultSlot, open_for_boot};
+
+    /// #615: the token write must use the vault installed *after* the provider
+    /// exchange, never the handle resolved before it. Install a second boot
+    /// while the writer waits on the gate and prove the new vault got the data.
+    #[test]
+    fn tokens_are_stored_in_the_vault_installed_after_the_exchange() {
+        let first_dir = tempfile::tempdir().unwrap();
+        let second_dir = tempfile::tempdir().unwrap();
+        let first = open_for_boot(first_dir.path(), None, None, true).unwrap();
+        let first_vault = first.vault.clone().expect("first vault");
+        let second = open_for_boot(second_dir.path(), None, None, true).unwrap();
+        let slot = VaultSlot::disabled(DisabledReason::Config);
+        slot.install(first);
+
+        let entries = vec![("calendar.provider".to_string(), "google".to_string())];
+        let held = slot.gate();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let writer = {
+            let slot = slot.clone();
+            let entries = entries.clone();
+            std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                store_calendar_tokens(&slot, &entries).unwrap();
+            })
+        };
+        started_rx.recv().unwrap();
+        // Rotate while the writer waits: it must write into the new vault.
+        slot.install(second);
+        drop(held);
+        writer.join().unwrap();
+
+        assert_eq!(
+            slot.get().unwrap().get("calendar.provider").as_deref(),
+            Some("google")
+        );
+        assert!(
+            first_vault.get("calendar.provider").is_none(),
+            "the vault installed before the exchange must not be written"
+        );
+    }
 }
