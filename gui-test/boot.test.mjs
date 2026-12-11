@@ -32,6 +32,7 @@ window.bootTest = {
   // editor are wired by the focused wire*() functions; expose them so a test
   // drives the same listeners the app registers at boot.
   dash, dashFilter, setInvoicePeriod, refreshInvoiceSummary, wireInvoiceDashboard, wireWeekGrid,
+  chartSeriesByCurrency,
   iwInit, iwOpen, iwShow, iwGrouping, iwRefreshPreview, iw, edOpen, edLoadDefaults, edSave, edCancel, ed, catalogItems, enhanceSelect, initSelectMenus,
   peekLockCache: () => weekLockCache,
   liveText: () => document.getElementById('live-region').textContent,
@@ -187,7 +188,7 @@ test('the invoice chart renders real bar heights via el() style (#188)', () => {
   ];
   context.dashRenderOverview(invoices);
   const bars = [...document.querySelectorAll('#inv-chart .inv-bar')];
-  assert.equal(bars.length, 24, 'twelve months x open+closed');
+  assert.equal(bars.length, 48, 'twelve months x four status segments');
   for (const bar of bars) {
     assert.match(
       bar.getAttribute('style') || '',
@@ -198,37 +199,86 @@ test('the invoice chart renders real bar heights via el() style (#188)', () => {
   const tallest = Math.max(
     ...bars.map((b) => Number(/height:(\d+)px/.exec(b.getAttribute('style'))[1])),
   );
-  assert.ok(tallest > 2, `non-zero data renders taller than the 2px floor (got ${tallest})`);
+  assert.ok(tallest > 2, `non-zero data renders taller than the 1px floor (got ${tallest})`);
   dom.window.close();
 });
-test('imported settlements feed the closed trend from their opening paid amount', () => {
+test('a stacked column is rounded once, so slivers cannot outgrow a larger bar (#623 review)', () => {
   const { dom, context, document } = makeDom();
-  context.dash.year = 2025;
+  const year = new Date().getUTCFullYear();
+  const month = (n) => `${year}-${String(n).padStart(2, '0')}-28`;
+  const invoice = (id, status, n, total, extra = {}) => ({
+    id, status, currency: 'EUR', period_to: month(n), total_minor: total, ...extra,
+  });
+  context.dash.year = year;
   context.dashRenderOverview([
-    {
-      id: 'imp-paid', number: '1', status: 'paid', currency: 'EUR',
-      period_from: '2025-01-01', period_to: '2025-01-31',
-      document: { invoice_date: '2025-02-01' },
-      total_minor: 576000, payments: [],
-      imported: { opening_paid_minor: 576000 },
-      created_at: '2026-10-21T00:00:00Z',
-    },
-    {
-      id: 'imp-part', number: '2', status: 'partly_paid', currency: 'EUR',
-      period_from: '2025-03-01', period_to: '2025-03-31',
-      document: { invoice_date: '2025-04-02' },
-      total_minor: 100000, payments: [],
-      imported: { opening_paid_minor: 40000 },
-      created_at: '2026-10-21T00:00:00Z',
-    },
+    // January: the same 100.00 split into four equal status slivers.
+    invoice('d1', 'draft', 1, 2500),
+    invoice('s1', 'issued', 1, 2500, { due_date: '2999-01-01' }),
+    invoice('l1', 'partly_paid', 1, 2500, { due_date: '2000-01-01' }),
+    invoice('p1', 'paid', 1, 2500),
+    // February: the same 100.00 as one segment.
+    invoice('s2', 'issued', 2, 10000, { due_date: '2999-01-01' }),
   ]);
-  const months = [...document.querySelectorAll('#inv-chart .inv-col-chart')];
-  // Paid import: closed in the reviewed issue month, no open balance.
-  assert.match(months[1].querySelector('.inv-bar.closed').getAttribute('title'), /Closed EUR 5760\.00/);
-  assert.match(months[0].querySelector('.inv-bar.open').getAttribute('title'), /Open EUR 0\.00/);
-  // Partly paid import: the opening payment is closed, the remainder is open.
-  assert.match(months[3].querySelector('.inv-bar.closed').getAttribute('title'), /Closed EUR 400\.00/);
-  assert.match(months[2].querySelector('.inv-bar.open').getAttribute('title'), /Open EUR 600\.00/);
+  const columnPx = (m) => [...document.querySelectorAll('#inv-chart .inv-col-chart')[m]
+    .querySelectorAll('.inv-bar')]
+    .reduce((sum, bar) => sum + Number(/height:(\d+)px/.exec(bar.getAttribute('style'))[1]), 0);
+  assert.ok(columnPx(1) > 2, `the one-segment column is visible (${columnPx(1)}px)`);
+  assert.equal(columnPx(0), columnPx(1),
+    'four tiny segments stack to exactly the column height of one large segment');
+  dom.window.close();
+});
+
+test('the trend buckets each invoice by status, one full total per invoice (#623)', () => {
+  const { dom, context } = makeDom();
+  // The chart compares due dates against the UTC "today"; keep the fixture
+  // relative to it so the test does not expire or flake across timezones.
+  const utcIso = (offset) => new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+  const year = new Date().getUTCFullYear();
+  context.dash.year = year;
+  const series = context.chartSeriesByCurrency([
+    {
+      id: 'd', status: 'draft', currency: 'EUR',
+      period_to: `${year}-02-28`, total_minor: 10000,
+    },
+    {
+      // Settled in April, but charted where the work period ended: the segment
+      // is the invoice's total, not its payment ledger.
+      id: 'p', status: 'paid', currency: 'EUR',
+      period_to: `${year}-03-31`, total_minor: 20000,
+      payments: [{ amount_minor: 20000, received_at: `${year}-04-10T00:00:00Z` }],
+    },
+    {
+      // Partly paid and past due: Late (not Sent), and the whole 300.00 is the
+      // segment — the 100.00 already received does not split it.
+      id: 'late', status: 'partly_paid', currency: 'EUR',
+      period_to: `${year}-05-31`, total_minor: 30000, due_date: utcIso(-1),
+      payments: [{ amount_minor: 10000, received_at: `${year}-06-01T00:00:00Z` }],
+    },
+    {
+      // Same month, still in the future (or no due date): Sent.
+      id: 'sent', status: 'issued', currency: 'EUR',
+      period_to: `${year}-05-31`, total_minor: 40000, due_date: utcIso(7),
+    },
+    {
+      id: 'w', status: 'written_off', currency: 'EUR',
+      period_to: `${year}-07-31`, total_minor: 50000,
+    },
+    {
+      id: 'old', status: 'issued', currency: 'EUR',
+      period_to: `${year - 1}-09-30`, total_minor: 60000,
+    },
+  ]).get('EUR');
+  assert.equal(series.draft[1], 10000, 'a draft is its own segment');
+  assert.equal(series.paid[2], 20000, 'paid counts its full total in the period month');
+  assert.equal(series.sent[2], 0, 'a paid invoice is not also sent');
+  assert.equal(series.late[4], 30000, 'partly paid past its due date is Late, by the full total');
+  assert.equal(series.sent[4], 40000, 'a future-due issued invoice is Sent');
+  assert.equal(series.paid[4], 0, 'the partly paid invoice is not also paid');
+  assert.equal(
+    series.draft[6] + series.sent[6] + series.late[6] + series.paid[6], 0,
+    'a written-off invoice is in none of the four segments',
+  );
+  assert.equal(series.sent[8], 0, 'an invoice from another year is outside the axis');
   dom.window.close();
 });
 
@@ -256,13 +306,17 @@ test('the chart labels months in words and names the period on hover (#F)', () =
     assert.equal(short.getAttribute('aria-hidden'), 'true',
       'the short variant is never announced, so no month is read twice');
   }
-  // Hovering a bar answers for the whole month: period, open and closed.
+  // Hovering a segment answers for that status in that month.
   const march = document.querySelectorAll('#inv-chart .inv-col-chart')[2];
-  assert.equal(march.querySelector('.inv-bar.open').getAttribute('title'),
-    'March 2026 \u2014 Open EUR 1800.00 \u00b7 Closed EUR 0.00');
-  assert.equal(march.querySelector('.inv-bar.closed').getAttribute('title'),
-    march.querySelector('.inv-bar.open').getAttribute('title'),
-    'both bars of a month describe the same month');
+  assert.equal(march.querySelector('.inv-bar.sent').getAttribute('title'),
+    'March 2026 \u2014 Sent EUR 1800.00');
+  assert.equal(march.querySelector('.inv-bar.draft').getAttribute('title'),
+    'March 2026 \u2014 Draft EUR 0.00',
+    'every segment carries its own title, empty ones included');
+  assert.equal(march.querySelector('.inv-bar.late').getAttribute('title'),
+    'March 2026 \u2014 Late EUR 0.00');
+  assert.equal(march.querySelector('.inv-bar.paid').getAttribute('title'),
+    'March 2026 \u2014 Paid EUR 0.00');
   dom.window.close();
 });
 
@@ -291,17 +345,18 @@ api.get = async (path) => {
   await waitFor(() => /1 USD = 0\.9214 EUR/.test(document.getElementById('inv-chart-note').textContent), {
     message: 'the converted chart to render once the rates resolve',
   });
-  // The rate is the published decimal string, with the date it was published for.
+  // The rate is the published decimal string, with the date it was published for,
+  // followed by the chart's unit/basis and the exclusion (#623).
   assert.equal(document.getElementById('inv-chart-note').textContent,
-    '1 USD = 0.9214 EUR (2026-10-15)');
+    '1 USD = 0.9214 EUR (2026-10-15). By invoice period end in EUR. Written-off invoices are excluded.');
   // Per-currency sums are converted once, then added: 1000.00 EUR + 1842.80 EUR.
   assert.equal(document.getElementById('inv-chart-title').textContent,
-    'Open vs closed (EUR) \u2014 2026');
+    'Invoice status (EUR) \u2014 2026');
   const march = document.querySelectorAll('#inv-chart .inv-col-chart')[2];
-  assert.equal(march.querySelector('.inv-bar.open').getAttribute('title'),
-    'March 2026 \u2014 Open EUR 2842.80 \u00b7 Closed EUR 0.00');
-  assert.equal(document.querySelectorAll('#inv-chart .inv-bar').length, 24,
-    'a combined chart is still 12 months x 2 series');
+  assert.equal(march.querySelector('.inv-bar.sent').getAttribute('title'),
+    'March 2026 \u2014 Sent EUR 2842.80');
+  assert.equal(document.querySelectorAll('#inv-chart .inv-bar').length, 48,
+    'a combined chart is still 12 months x 4 status segments');
   dom.window.close();
 });
 
@@ -332,12 +387,12 @@ api.get = async (path) => {
     { message: 'the fail-closed note to replace the chart caption' },
   );
   assert.equal(document.getElementById('inv-chart-note').textContent,
-    'Exchange rates unavailable \u2014 showing EUR unconverted.');
+    'Exchange rates unavailable \u2014 showing EUR unconverted. By invoice period end in EUR. Written-off invoices are excluded.');
   // Never a fabricated 1:1 and never a partial sum: the USD invoice is not
   // silently added to the EUR one, and no rate is invented.
   const march = document.querySelectorAll('#inv-chart .inv-col-chart')[2];
-  assert.equal(march.querySelector('.inv-bar.open').getAttribute('title'),
-    'March 2026 \u2014 Open EUR 1000.00 \u00b7 Closed EUR 0.00');
+  assert.equal(march.querySelector('.inv-bar.sent').getAttribute('title'),
+    'March 2026 \u2014 Sent EUR 1000.00');
   dom.window.close();
 });
 
@@ -1670,9 +1725,9 @@ api.get = async (path) => {
   context.dash.year = year;
   await context.refreshInvoiceSummary();
   assert.equal(document.getElementById('inv-year-label').textContent, String(year));
-  const marchOpen = () => document.querySelectorAll('#inv-chart .inv-col-chart')[2]
-    .querySelector('.inv-bar.open').getAttribute('title');
-  assert.equal(marchOpen(), `March ${year} \u2014 Open EUR 1800.00 \u00b7 Closed EUR 0.00`);
+  const marchSent = () => document.querySelectorAll('#inv-chart .inv-col-chart')[2]
+    .querySelector('.inv-bar.sent').getAttribute('title');
+  assert.equal(marchSent(), `March ${year} \u2014 Sent EUR 1800.00`);
   // The stepper is the app's own .day-nav period bar (chevron buttons).
   const nav = document.getElementById('inv-year-prev').parentElement;
   assert.equal(nav.tagName, 'NAV');
@@ -1686,7 +1741,7 @@ api.get = async (path) => {
   });
   assert.equal(context.dash.year, year - 1, 'the stepper decrements the rendered year');
   assert.match(document.getElementById('inv-chart-title').textContent, new RegExp(String(year - 1)));
-  assert.equal(marchOpen(), `March ${year - 1} \u2014 Open EUR 0.00 \u00b7 Closed EUR 0.00`,
+  assert.equal(marchSent(), `March ${year - 1} \u2014 Sent EUR 0.00`,
     'the chart re-renders for the new year -- last year holds no March data');
   click('inv-year-next');
   await waitFor(() => document.getElementById('inv-year-label').textContent === String(year));
@@ -1711,10 +1766,10 @@ api.get = async (path) => {
   // The first paint is synchronous and names what is on screen and why --
   // never a fabricated rate, never a silently dropped currency (#F).
   assert.equal(document.getElementById('inv-chart-note').textContent,
-    'Showing EUR only \u2014 set a base currency in Settings to combine EUR, USD.');
+    'Showing EUR only \u2014 set a base currency in Settings to combine EUR, USD. By invoice period end in EUR. Written-off invoices are excluded.');
   const march = document.querySelectorAll('#inv-chart .inv-col-chart')[2];
-  assert.equal(march.querySelector('.inv-bar.open').getAttribute('title'),
-    `March ${year} \u2014 Open EUR 1000.00 \u00b7 Closed EUR 0.00`,
+  assert.equal(march.querySelector('.inv-bar.sent').getAttribute('title'),
+    `March ${year} \u2014 Sent EUR 1000.00`,
     'the USD invoice is not silently added to the EUR one');
   dom.window.close();
 });

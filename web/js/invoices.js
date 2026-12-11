@@ -731,10 +731,12 @@ export function isOpenInvoice(inv) {
 // The ratified Open/Closed grouping (the owner's definition): an invoice is
 // **Closed** once it is paid or written off and **Open** in every other state —
 // draft, issued (sent) and partly paid. This is the single home of that rule,
-// used by the register's Open filter and by the Trends chart's Closed series. It
-// is deliberately NOT isOpenInvoice, which keeps the narrower "collectable now"
+// used by the register's Open filter and by refreshInvoiceSummary. It is
+// deliberately NOT isOpenInvoice, which keeps the narrower "collectable now"
 // meaning above: a draft is open for the register but is not collectable, so it
-// never offers "Record payment".
+// never offers "Record payment". The Trends chart (#623) does not use it: the
+// chart reads the raw status, because `paid` and `written_off` are separate
+// segments and only `paid` is charted.
 export function isClosedInvoice(inv) {
   return inv.status === 'paid' || inv.status === 'written_off';
 }
@@ -805,48 +807,86 @@ export function dashFilter(invoices) {
 
 // -------------------------------------------------------- trends chart (#F) --
 //
-// The chart is presentation only: the same balances and ledger entries the
-// register shows, in minor units, and nothing here is ever written back. Three
-// things #F fixes in the view:
+// The chart is presentation only: four status series derived from the invoice
+// list the register already holds, in minor units, and nothing here is ever
+// written back. Three things #F fixes in the view:
 //
 //   * the month axis is a *name*, not a letter — three-letter codes that
 //     collapse to one letter at narrow widths. The variant is chosen in CSS
 //     (no re-render on resize) and the short one is `aria-hidden`, so no screen
 //     reader is ever read the same month twice;
-//   * hovering a bar answers the question the chart raises: which month, how
-//     much open, how much paid;
+//   * hovering a segment answers the question the chart raises: which month,
+//     which status, how much (#623);
 //   * quantities in other currencies are no longer silently dropped. With a
 //     `base_currency` configured (appconfig, #D) every currency is combined in
 //     that unit and the rate used is printed under the chart; without one the
 //     historical single-currency view stands, and it now *says* so.
 //
-// The second series is **Closed**, not "Paid" (the ratified Open/Closed
-// grouping): it counts every invoice that has left the open set — paid AND
-// written off — so the hover, the subtitle and the accessible name all say
-// "Closed", while the persisted status enum (`paid`/`written_off`) is untouched.
+// #623 replaces the two-bar Open/Closed pair with one stacked column per month:
+// draft, sent, late and paid. Each segment is the full `total_minor` of the
+// invoices in that state — one bucket per invoice, never a partial balance —
+// bucketed by the invoice's period end. Written-off money is forgiven, not a
+// trend, so a written-off invoice belongs to none of the four and the note
+// under the chart states that. `/invoices`, the register and the summary are
+// untouched: everything here is derived from the already-fetched list.
 
 // The three-letter axis table is the app's one month table (#189,
 // `timesheet.js`), imported rather than copied; only the long names are new
 // here, because the hover sentence says "March 2026", not "Mar 2026".
 const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-const emptySeries = () => ({ open: Array(12).fill(0), closed: Array(12).fill(0) });
+// Top-to-bottom order of the stacked column (and the order in every name):
+// draft at the top, paid at the base.
+const SERIES_KEYS = ['draft', 'sent', 'late', 'paid'];
+const SERIES_LABEL = { draft: 'Draft', sent: 'Sent', late: 'Late', paid: 'Paid' };
 
-/// The open/closed month series for the selected year, **grouped by source
+const emptySeries = () => ({
+  draft: Array(12).fill(0),
+  sent: Array(12).fill(0),
+  late: Array(12).fill(0),
+  paid: Array(12).fill(0),
+});
+
+/// Which stacked segment an invoice belongs to (#623), or `null` when the chart
+/// leaves it out. The register's own predicate (`isOpenInvoice`) is narrower —
+/// "collectable now" — so it is not reused here: a draft is charted, it just
+/// never offers Record payment.
+///
+///   * `draft` — not issued yet;
+///   * `paid` — settled;
+///   * `issued` / `partly_paid` — `late` once the due date is before today,
+///     otherwise `sent`. A document without a due date cannot be late, so it
+///     stays `sent`. `today` is the **UTC** date (`toISOString`), the exact
+///     comparison the detail panel makes when it prints "(overdue)"; the
+///     `due_date` field is date-only, so both sides sort as strings.
+///   * `written_off` — excluded: the money was forgiven, so it belongs to none.
+function statusSeriesKey(inv, today) {
+  switch (inv.status) {
+    case 'draft': return 'draft';
+    case 'paid': return 'paid';
+    case 'issued':
+    case 'partly_paid':
+      return inv.due_date && inv.due_date < today ? 'late' : 'sent';
+    default: return null; // written_off, or a status this build does not know
+  }
+}
+
+/// The status month series for the selected year, **grouped by source
 /// currency** (#F). Grouping first is what keeps the money honest once a
 /// conversion is applied: sums are converted, never the individual invoices, so
 /// rounding cannot accumulate across them (#11).
 ///
-///   * `open` — the outstanding balance of every invoice still in the open set
-///     (draft | issued | partly paid), bucketed by the invoice's period end, as
-///     before.
-///   * `closed` — every amount that has left that set this year: each payment by
-///     its `received_at`, a legacy settled invoice (no ledger) by `paid_at`, and a
-///     written-off invoice's **forgiven remainder** by `written_off_at`. Adding
-///     only the remainder — never `total_minor` — is what stops a partly-paid
-///     then written-off invoice from counting its received payment twice.
+/// Every charted invoice contributes its whole `total_minor` to exactly one
+/// bucket, in the month of its `period_to` — no balance arithmetic, no payment
+/// ledger: the four segments of a month always add up to the totals of the
+/// invoices that month. Invoices outside the selected year and written-off
+/// invoices contribute nothing.
 export function chartSeriesByCurrency(invoices) {
   const byCur = new Map();
+  // The chart compares due dates against the UTC date (`toISOString`), the same
+  // clock the detail panel's "(overdue)" uses — never the browser-local date, so
+  // one invoice cannot be late on one screen and sent on another.
+  const today = new Date().toISOString().slice(0, 10);
   const monthIndex = (value) => {
     const month = Number(String(value).slice(5, 7)) - 1;
     return month >= 0 && month < 12 ? month : null;
@@ -856,50 +896,11 @@ export function chartSeriesByCurrency(invoices) {
     return byCur.get(cur);
   };
   for (const i of invoices) {
-    const series = bucket(i.currency || '');
-    const cy = String(i.period_to).slice(0, 4) === String(dash.year);
-    if (cy && !isClosedInvoice(i)) {
-      const month = monthIndex(i.period_to);
-      if (month !== null) series.open[month] += invBalance(i);
-    }
-    const paidMinor = (i.payments || []).reduce((a, p) => a + p.amount_minor, 0);
-    for (const p of i.payments || []) {
-      const m = String(p.received_at).slice(0, 7);
-      const month = monthIndex(m);
-      if (m.slice(0, 4) === String(dash.year) && month !== null) series.closed[month] += p.amount_minor;
-    }
-    if (!i.payments || i.payments.length === 0) {
-      const pm = String(i.paid_at || '').slice(0, 7);
-      const month = monthIndex(pm);
-      if (i.status === 'paid' && pm.slice(0, 4) === String(dash.year) && month !== null) {
-        series.closed[month] += i.total_minor;
-      }
-    }
-    // Imported invoices carry a reviewed historical settlement
-    // (`opening_paid_minor`) instead of a payment ledger. Count it in the
-    // Closed series in the month of the reviewed issue date, falling back to
-    // the period end; without this every imported settled invoice is invisible
-    // to the trend.
-    const openingPaid = i.imported?.opening_paid_minor || 0;
-    if (openingPaid > 0) {
-      const basis = String(i.document?.invoice_date || i.period_to || '').slice(0, 7);
-      const month = monthIndex(basis);
-      if (basis.slice(0, 4) === String(dash.year) && month !== null) {
-        series.closed[month] += openingPaid;
-      }
-    }
-    if (i.status === 'written_off') {
-      // The domain stamps `written_off_at` on the write-off, so a forgiven
-      // balance is bucketed by the month it was actually forgiven. A document
-      // that somehow lacks the stamp (a legacy hand-edited file) falls back to
-      // the invoice's period end — the same month the Open series already uses
-      // for this invoice — rather than inventing a date.
-      const wm = String(i.written_off_at || i.period_to).slice(0, 7);
-      const month = monthIndex(wm);
-      if (wm.slice(0, 4) === String(dash.year) && month !== null) {
-        series.closed[month] += Math.max(i.total_minor - paidMinor, 0);
-      }
-    }
+    const month = monthIndex(i.period_to);
+    if (month === null || String(i.period_to).slice(0, 4) !== String(dash.year)) continue;
+    const key = statusSeriesKey(i, today);
+    if (!key) continue;
+    bucket(i.currency || '')[key][month] += i.total_minor;
   }
   return byCur;
 }
@@ -936,34 +937,69 @@ function rateCaption(quotes, base) {
   return dates.length ? `${parts.join(' \u00b7 ')} (${dates.join(', ')})` : parts.join(' \u00b7 ');
 }
 
-/// Draws one 12-month, 2-bar-per-month series (24 bars, #135) and the single
-/// line of context under it.
+/// The one line under the chart. #623 makes it state the unit and the bucketing
+/// basis and to name the exclusion; an `extra` sentence (the applied rates, or
+/// why currencies were left alone) comes first when there is one.
+function chartBasis(unit, extra = '') {
+  const basis = `By invoice period end in ${unit}. Written-off invoices are excluded.`;
+  if (!extra) return basis;
+  const lead = /[.?!]$/.test(extra) ? extra : `${extra}.`;
+  return `${lead} ${basis}`;
+}
+
+/// Draws twelve stacked status columns (#623) and the single line of context
+/// under them. Each column is rounded to pixels **once**, against the shared
+/// maximum month total; the four segment heights are then the rounded
+/// cumulative boundaries, so they always add up to that column height. A
+/// positive column never vanishes completely — its largest segment keeps at
+/// least 1px — while an absent amount stays 0px instead of inflating the stack.
 function drawChart({ series, unit, subtitle, note }) {
   $('inv-year-label').textContent = String(dash.year);
   $('inv-chart-title').textContent = subtitle;
-  const max = Math.max(...series.open, ...series.closed, 1);
+  const monthTotal = (m) => SERIES_KEYS.reduce((sum, key) => sum + series[key][m], 0);
+  const max = Math.max(1, ...Array.from({ length: 12 }, (_, m) => monthTotal(m)));
   const chart = $('inv-chart');
   chart.textContent = '';
   const labels = [];
   for (let m = 0; m < 12; m += 1) {
-    // Both bars of a month carry the same sentence, so hovering either one
-    // answers for the month: period, then open and closed in the chart's unit.
-    const hover =
-      `${MONTH_FULL[m]} ${dash.year} \u2014 Open ${unit} ${formatMoney(series.open[m])}` +
-      ` \u00b7 Closed ${unit} ${formatMoney(series.closed[m])}`;
+    const total = monthTotal(m);
+    const column = total > 0 ? Math.max(1, Math.round((total / max) * 54)) : 0;
+    // Cumulative rounding: segment = boundary minus what the segments above
+    // already took, so the sum is exactly `column` (no per-segment 1px floor
+    // could make four slivers taller than one larger bar).
+    const heights = {};
+    let allocated = 0;
+    let cumulative = 0;
+    for (const key of SERIES_KEYS) {
+      cumulative += series[key][m];
+      const boundary = total > 0 ? Math.round((cumulative / total) * column) : 0;
+      heights[key] = boundary - allocated;
+      allocated = boundary;
+    }
+    // At a 1px column only one segment can show; it must be the largest one.
+    const largest = SERIES_KEYS.reduce(
+      (best, key) => (series[key][m] > series[best][m] ? key : best),
+      SERIES_KEYS[0],
+    );
+    if (column > 0 && heights[largest] === 0) {
+      const donor = SERIES_KEYS.find((key) => heights[key] > 0);
+      if (donor) heights[donor] -= 1;
+      heights[largest] = 1;
+    }
+    const segments = [];
+    const parts = [];
+    for (const key of SERIES_KEYS) {
+      const amount = series[key][m];
+      // One title per segment: hovering answers for that status in that month.
+      segments.push(el('span', {
+        cls: `inv-bar ${key}`,
+        style: `height:${heights[key]}px`,
+        attrs: { title: `${MONTH_FULL[m]} ${dash.year} \u2014 ${SERIES_LABEL[key]} ${unit} ${formatMoney(amount)}` },
+      }));
+      parts.push(`${key} ${formatMoney(amount)}`);
+    }
     const col = el('div', { cls: 'inv-col-chart' }, [
-      el('div', { cls: 'inv-bars' }, [
-        el('span', {
-          cls: 'inv-bar open',
-          style: `height:${Math.max(2, Math.round((series.open[m] / max) * 54))}px`,
-          attrs: { title: hover },
-        }),
-        el('span', {
-          cls: 'inv-bar closed',
-          style: `height:${Math.max(2, Math.round((series.closed[m] / max) * 54))}px`,
-          attrs: { title: hover },
-        }),
-      ]),
+      el('div', { cls: 'inv-bars' }, segments),
       // Full code by default, single letter on a narrow screen: two variants of
       // one label, toggled by a media query so the width is a CSS decision and
       // the short one is never announced (aria-hidden).
@@ -973,11 +1009,13 @@ function drawChart({ series, unit, subtitle, note }) {
       ]),
     ]);
     chart.appendChild(col);
-    labels.push(`${MONTH_NAMES[m]}: open ${formatMoney(series.open[m])}, closed ${formatMoney(series.closed[m])}`);
+    // The month total comes first: it is what the column's height encodes, and
+    // the four segments are then read as its composition (#623 review).
+    labels.push(`${MONTH_NAMES[m]}: total ${formatMoney(total)}, ${parts.join(', ')}`);
   }
   // #191: children of a role="img" node are presentational to AT, so the
   // per-month summary must ride the accessible NAME, not the subtree.
-  chart.setAttribute('aria-label', `Monthly open versus closed amounts in ${unit}, ${dash.year}. ${labels.join('; ')}`);
+  chart.setAttribute('aria-label', `Monthly invoice status amounts in ${unit}, ${dash.year}. ${labels.join('; ')}`);
   $('inv-chart-note').textContent = note;
 }
 
@@ -990,7 +1028,7 @@ async function drawConverted(byCur, codes, base, primary) {
   const unconverted = (note) => drawChart({
     series: byCur.get(unit) || emptySeries(),
     unit,
-    subtitle: `Open vs closed (${unit}) \u2014 ${dash.year}`,
+    subtitle: `Invoice status (${unit}) \u2014 ${dash.year}`,
     note,
   });
   const quotes = [];
@@ -999,7 +1037,7 @@ async function drawConverted(byCur, codes, base, primary) {
     try {
       quotes.push(await fetchRateQuote(cur, base));
     } catch {
-      unconverted(`Exchange rates unavailable \u2014 showing ${unit} unconverted.`);
+      unconverted(chartBasis(unit, `Exchange rates unavailable \u2014 showing ${unit} unconverted.`));
       return;
     }
   }
@@ -1008,17 +1046,22 @@ async function drawConverted(byCur, codes, base, primary) {
     // The base unit needs no rate at all: its own amounts are already there.
     const rate = cur === base ? null : quotes.find((q) => q.from === cur)?.rate;
     for (let m = 0; m < 12; m += 1) {
-      const open = rate === null ? series.open[m] : convertMinor(series.open[m], rate);
-      const closed = rate === null ? series.closed[m] : convertMinor(series.closed[m], rate);
-      if (!Number.isFinite(open) || !Number.isFinite(closed)) {
-        unconverted(`Exchange rates unavailable \u2014 showing ${unit} unconverted.`);
-        return;
+      for (const key of SERIES_KEYS) {
+        const value = rate === null ? series[key][m] : convertMinor(series[key][m], rate);
+        if (!Number.isFinite(value)) {
+          unconverted(chartBasis(unit, `Exchange rates unavailable \u2014 showing ${unit} unconverted.`));
+          return;
+        }
+        totals[key][m] += value;
       }
-      totals.open[m] += open;
-      totals.closed[m] += closed;
     }
   }
-  drawChart({ series: totals, unit: base, subtitle: `Open vs closed (${base}) \u2014 ${dash.year}`, note: rateCaption(quotes, base) });
+  drawChart({
+    series: totals,
+    unit: base,
+    subtitle: `Invoice status (${base}) \u2014 ${dash.year}`,
+    note: chartBasis(base, rateCaption(quotes, base)),
+  });
 }
 
 export function dashRenderOverview(invoices) {
@@ -1035,10 +1078,10 @@ export function dashRenderOverview(invoices) {
   drawChart({
     series: byCur.get(unit) || emptySeries(),
     unit,
-    subtitle: `Open vs closed (${unit}) \u2014 ${dash.year}`,
-    note: codes.length > 1
+    subtitle: `Invoice status (${unit}) \u2014 ${dash.year}`,
+    note: chartBasis(unit, codes.length > 1
       ? `Showing ${unit} only \u2014 set a base currency in Settings to combine ${codes.join(', ')}.`
-      : '',
+      : ''),
   });
   // Second paint (#F): with a base currency configured, re-draw in that unit.
   // The rates are read once per render — never once per bar — and a failure

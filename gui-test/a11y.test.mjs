@@ -31,22 +31,55 @@ window.t = {
 
 test('invoice chart exposes its numbers through the accessible name (#191)', () => {
   const { dom, t, document } = setup();
+  // The chart's default year is the current UTC year; a pinned fixture year
+  // would make this test fail on 1 January (#623 review).
+  const year = new Date().getUTCFullYear();
   t.dashRenderOverview([
     {
       id: 'i1', number: 'INV-1', status: 'issued', currency: 'EUR',
-      period_to: '2026-03-10', total_minor: 180000, payments: [],
+      period_to: `${year}-03-10`, total_minor: 180000, payments: [],
     },
   ]);
   const chart = document.getElementById('inv-chart');
   assert.equal(chart.getAttribute('role'), 'img');
   const label = chart.getAttribute('aria-label') || '';
-  assert.match(label, /Monthly open versus closed amounts/,
-    `the accessible name states the Open/Closed pairing: ${label}`);
-  assert.match(label, /open 1800\.00/, `summary must ride the name: ${label}`);
-  assert.match(label, /closed 0\.00/, `the settled series is Closed, never Paid: ${label}`);
+  assert.match(label, /Monthly invoice status amounts/,
+    `the accessible name states the status chart: ${label}`);
+  // #623: the name carries all four segments for every month, because a
+  // role="img" subtree is presentational to assistive technology.
+  assert.match(label, /draft 0\.00/, `the draft amount rides the name: ${label}`);
+  assert.match(label, /sent 1800\.00/, `a sent invoice is named Sent: ${label}`);
+  assert.match(label, /late 0\.00/, `the late amount rides the name: ${label}`);
+  assert.match(label, /paid 0\.00/, `the paid amount rides the name: ${label}`);
+  // The column total comes first: it is what the bar height encodes.
+  assert.match(label, /Mar: total 1800\.00, draft 0\.00, sent 1800\.00, late 0\.00, paid 0\.00/,
+    `the month total leads its composition: ${label}`);
+  assert.doesNotMatch(label, /written off/, 'written-off money is excluded, so it is not named');
   // Children of role="img" are presentational — the old sr-only child is gone.
   assert.equal(chart.querySelector('.sr-only'), null,
     'no DOM summary inside a role="img" subtree');
+  dom.window.close();
+});
+
+test('the chart legend names all four status fills in text (#623 review)', () => {
+  const { dom, document } = setup();
+  const legend = document.querySelector('.inv-legend');
+  assert.ok(legend, 'the legend ships beside the chart in the shell');
+  assert.equal(legend.previousElementSibling, document.getElementById('inv-chart'),
+    'the legend sits directly under the chart it explains');
+  const items = [...legend.querySelectorAll('li')];
+  assert.deepEqual(items.map((li) => li.textContent.trim()), ['Draft', 'Sent', 'Late', 'Paid'],
+    'every fill carries a visible text label, never colour alone');
+  assert.deepEqual(
+    [...legend.querySelectorAll('.inv-legend-swatch')].map((s) =>
+      [...s.classList].find((cls) => ['draft', 'sent', 'late', 'paid'].includes(cls))),
+    ['draft', 'sent', 'late', 'paid'],
+    'each label swatch uses the class of the fill it names',
+  );
+  for (const swatch of legend.querySelectorAll('.inv-legend-swatch')) {
+    assert.equal(swatch.getAttribute('aria-hidden'), 'true',
+      'the swatch is decorative: the adjacent text is the name');
+  }
   dom.window.close();
 });
 

@@ -3259,21 +3259,83 @@ html[data-advanced-billing="off"] #advanced-billing {
    gap: .2rem;
 }
 
+/* #623: one stacked column per month. The four status segments are rendered
+   top-to-bottom (draft, sent, late, paid) and share the column width; the
+   container is bottom-aligned so the stack grows upward from the axis. Every
+   fill is a palette token pinned in gui-test/contrast.mjs for both themes. */
 .inv-bars {
    display: flex;
-   gap: 2px;
-   align-items: flex-end;
+   flex-direction: column;
+   justify-content: flex-end;
+   gap: 1px;
+   width: 12px;
    height: 58px;
 }
 
 .inv-bar {
-   width: 8px;
-   border-radius: 2px 2px 0 0;
+   display: block;
+   width: 100%;
    background: var(--muted);
 }
 
-.inv-bar.open {
+/* #623 accessibility: the stack must not rely on hue alone. A 1px surface gap
+   separates every adjacent pair, so each segment has a 3:1+ edge against the
+   fill beside it (pinned in gui-test/contrast.mjs). The gap is real space, not
+   a shadow, so a 1px segment is never painted over by its neighbour. */
+
+.inv-bar:first-child {
+   border-radius: 2px 2px 0 0;
+}
+
+/* The four status fills (#623): muted = draft (not sent yet), accent = sent,
+   danger = late (past due), series-3 = paid. Distinct hues, all >= 3:1 against
+   the card surface in both themes (gui-test/contrast.mjs). The legend swatch
+   shares each rule so a fill can never drift from its label. */
+.inv-bar.draft,
+.inv-legend-swatch.draft {
+   background: var(--muted);
+}
+
+.inv-bar.sent,
+.inv-legend-swatch.sent {
    background: var(--accent);
+}
+
+.inv-bar.late,
+.inv-legend-swatch.late {
+   background: var(--danger);
+}
+
+.inv-bar.paid,
+.inv-legend-swatch.paid {
+   background: var(--series-3);
+}
+
+/* #623: the legend names every fill in text, so the stacked composition is
+   never colour-only for a sighted user either. Muted body text on the card
+   surface (the 'muted on surface' pair in contrast.mjs). */
+.inv-legend {
+   display: flex;
+   flex-wrap: wrap;
+   justify-content: center;
+   gap: .35rem .8rem;
+   margin: .45rem 0 0;
+   padding: 0;
+   list-style: none;
+   font-size: .7rem;
+   color: var(--muted);
+}
+
+.inv-legend li {
+   display: inline-flex;
+   align-items: center;
+   gap: .3rem;
+}
+
+.inv-legend-swatch {
+   width: .55rem;
+   height: .55rem;
+   border-radius: 1px;
 }
 
 .inv-clabel {
@@ -3370,7 +3432,9 @@ html[data-advanced-billing="off"] #advanced-billing {
       padding: 1rem;
    }
 
-   .inv-bar {
+   /* #623: the stacked column narrows as a whole, so its four segments keep
+      sharing one width. */
+   .inv-bars {
       width: 5px;
    }
 
