@@ -29,32 +29,18 @@ impl Store {
         self.root.join("users").join(".idx.emails.json")
     }
 
-    /// Map `number -> id` for one invoice. The caller holds the write lock.
-    pub(super) fn index_invoice_locked(&self, invoice: &Invoice) -> Result<(), StoreError> {
-        let path = self.invoice_index_path();
-        let mut idx: HashMap<String, String> = read_json(&path)?.unwrap_or_default();
-        let id = invoice.id.to_string();
-        idx.retain(|_, v| v != &id);
-        idx.insert(invoice.number.clone(), id);
-        write_json(&path, &idx)
+    /// Lenient read of the number index: a missing, unreadable or unparseable
+    /// file is `None`, never an error. The index is a hint (see the module
+    /// note) and `find_invoice_by_number` can always answer from the scan.
+    pub(super) fn read_invoice_index(&self) -> Option<HashMap<String, String>> {
+        let bytes = std::fs::read(self.invoice_index_path()).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 
-    /// Drop a deleted invoice from the index (its number is never recycled,
-    /// review B3 — the entry simply disappears with the document).
-    pub(super) fn unindex_invoice_locked(&self, id: &str) -> Result<(), StoreError> {
-        let path = self.invoice_index_path();
-        if let Some(mut idx) = read_json::<HashMap<String, String>>(&path)? {
-            idx.retain(|_, v| v != id);
-            write_json(&path, &idx)?;
-        }
-        Ok(())
-    }
-
-    /// Rebuild the whole number index from the documents (self-heal after a
-    /// pre-index data dir or detected drift). Duplicate numbers (a restored
-    /// file) resolve to the earliest-created invoice, matching the scan.
-    pub(super) fn rebuild_invoice_index(&self) -> Result<(), StoreError> {
-        let _guard = self.write_lock()?;
+    /// The authoritative `number -> id` map, built from the documents. Lock-free
+    /// so a caller already holding the write lock can use it; the public heal
+    /// adds the lock itself.
+    fn invoice_index_from_documents(&self) -> Result<HashMap<String, String>, StoreError> {
         let invoices = self.list_invoices()?;
         let mut best: HashMap<String, (String, Timestamp)> = HashMap::new();
         // Active documents win over superseded originals; among equals the
@@ -72,12 +58,73 @@ impl Store {
                 best.insert(inv.number.clone(), (inv.id.to_string(), inv.created_at));
             }
         }
-        let idx: HashMap<String, String> = best
+        Ok(best
             .into_iter()
             .map(|(number, (id, _))| (number, id))
-            .collect();
+            .collect())
+    }
+
+    /// Map `number -> id` for one invoice. The caller holds the write lock.
+    ///
+    /// A failure to update the hint is logged, never returned: the document is
+    /// already committed and the scan remains authoritative (#612).
+    pub(super) fn index_invoice_locked(&self, invoice: &Invoice) {
+        let mut idx = match self.read_invoice_index() {
+            Some(idx) => idx,
+            None => match self.invoice_index_from_documents() {
+                Ok(idx) => idx,
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        "invoice number index could not be rebuilt; the scan remains authoritative"
+                    );
+                    return;
+                }
+            },
+        };
+        let id = invoice.id.to_string();
+        idx.retain(|_, v| v != &id);
+        idx.insert(invoice.number.clone(), id);
+        if let Err(error) = std::fs::create_dir_all(self.doc_dir::<Invoice>())
+            .map_err(StoreError::from)
+            .and_then(|()| write_json(&self.invoice_index_path(), &idx))
+        {
+            tracing::warn!(
+                error = %error,
+                "invoice number index write failed; the scan remains authoritative"
+            );
+        }
+    }
+
+    /// Drop a deleted invoice from the index (its number is never recycled,
+    /// review B3 — the entry simply disappears with the document).
+    pub(super) fn unindex_invoice_locked(&self, id: &str) {
+        let Some(mut idx) = self.read_invoice_index() else {
+            return;
+        };
+        idx.retain(|_, v| v != id);
+        if let Err(error) = write_json(&self.invoice_index_path(), &idx) {
+            tracing::warn!(
+                error = %error,
+                "invoice number index write failed; the scan remains authoritative"
+            );
+        }
+    }
+
+    /// Rebuild the whole number index from the documents. The caller holds the
+    /// write lock; `rebuild_invoice_index` is the locking entry point.
+    pub(super) fn rebuild_invoice_index_locked(&self) -> Result<(), StoreError> {
+        let idx = self.invoice_index_from_documents()?;
         std::fs::create_dir_all(self.doc_dir::<Invoice>())?;
         write_json(&self.invoice_index_path(), &idx)
+    }
+
+    /// Rebuild the whole number index from the documents (self-heal after a
+    /// pre-index data dir or detected drift). Duplicate numbers (a restored
+    /// file) resolve to the earliest-created invoice, matching the scan.
+    pub(super) fn rebuild_invoice_index(&self) -> Result<(), StoreError> {
+        let _guard = self.write_lock()?;
+        self.rebuild_invoice_index_locked()
     }
 
     /// Map `email(lower) -> id` for one user. The caller holds the write lock.

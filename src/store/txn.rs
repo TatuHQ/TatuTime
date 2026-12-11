@@ -230,8 +230,8 @@ impl Store {
             self.invalidate_lock_snapshot();
             return Err(error);
         }
-        self.index_invoice_locked(&original)?;
-        self.index_invoice_locked(&revision)?;
+        self.index_invoice_locked(&original);
+        self.index_invoice_locked(&revision);
         Ok(revision)
     }
 
@@ -391,13 +391,7 @@ impl Store {
                     "recurring rollback could not remove the draft; it may be drafted again"
                 );
             }
-            if let Err(e) = self.unindex_invoice_locked(&invoice_id) {
-                tracing::warn!(
-                    invoice = %invoice_id,
-                    error = %e,
-                    "recurring rollback could not clear the invoice number index"
-                );
-            }
+            self.unindex_invoice_locked(&invoice_id);
             return Err(error);
         }
         Ok(invoice)
@@ -945,6 +939,13 @@ mod txn_tests {
         assert!(
             store.find_invoice_by_number("INV-0001").unwrap().is_none(),
             "the number index entry must be removed"
+        );
+        let index = store.root().join("invoices").join(".idx.numbers.json");
+        let entries: std::collections::HashMap<String, String> =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        assert!(
+            !entries.values().any(|id| id == &draft_id.to_string()),
+            "the hint must not point at the rolled-back draft"
         );
         assert!(
             store.list_invoices().unwrap().is_empty(),
