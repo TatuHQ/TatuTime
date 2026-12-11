@@ -504,6 +504,8 @@ mod tests {
     /// #615: the token write must use the vault installed *after* the provider
     /// exchange, never the handle resolved before it. Install a second boot
     /// while the writer waits on the gate and prove the new vault got the data.
+    /// This does not prove the helper's gate-before-resolve ordering (a direct
+    /// assertion would need a test hook); it proves the post-swap write target.
     #[test]
     fn tokens_are_stored_in_the_vault_installed_after_the_exchange() {
         let first_dir = tempfile::tempdir().unwrap();

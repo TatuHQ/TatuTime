@@ -609,7 +609,9 @@ impl SecretVault {
     /// Store/overwrite several secrets in **one** encrypted write. Used by the
     /// SMTP settings form so a partially applied configuration (new host, old
     /// port) is never persisted: either the whole map lands or the 500 leaves
-    /// the previous settings in place.
+    /// the previous settings in place. The in-memory map is updated before
+    /// `persist`; on failure disk keeps the previous map and the process keeps
+    /// the new one until restart.
     pub fn put_many(&self, entries: &[(String, String)]) -> Result<(), VaultError> {
         let mut map = lock(&self.data);
         for (key, value) in entries {
