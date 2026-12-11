@@ -956,6 +956,42 @@ mod tests {
         drop(poisoned.gate());
     }
 
+    /// #615: a secret write must wait for the lifecycle gate, so it can never
+    /// persist through a handle whose key was replaced by a regenerate.
+    #[test]
+    fn a_held_gate_blocks_a_vault_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let boot = open_for_boot(dir.path(), None, None, true).unwrap();
+        let slot = VaultSlot::disabled(DisabledReason::Config);
+        slot.install(boot);
+
+        let held = slot.gate();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let writer = {
+            let slot = slot.clone();
+            std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                let _gate = slot.gate();
+                let vault = slot.get().expect("vault enabled");
+                vault.put("probe", "value").unwrap();
+            })
+        };
+        // The writer has started and is blocked on the gate we hold.
+        started_rx.recv().unwrap();
+        assert!(
+            slot.get().unwrap().keys().is_empty(),
+            "no write may land while the gate is held"
+        );
+        assert!(
+            !dir.path().join("secrets.bin").exists(),
+            "no store may be created while the gate is held"
+        );
+
+        drop(held);
+        writer.join().unwrap();
+        assert_eq!(slot.get().unwrap().get("probe").as_deref(), Some("value"));
+    }
+
     #[test]
     fn a_lax_key_file_mode_is_tightened_on_read() {
         use std::os::unix::fs::PermissionsExt;

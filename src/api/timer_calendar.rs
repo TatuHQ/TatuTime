@@ -260,20 +260,30 @@ pub async fn calendar_oauth_callback(
     if code.is_empty() {
         return Err(ApiError::bad_request("missing authorization code"));
     }
-    let vault_handle = app.vault.get();
-    let get = |key: &str| -> Option<String> { vault_handle.as_ref().and_then(|v| v.get(key)) };
-    let client_id = get(&format!("calendar.{provider}.client_id")).unwrap_or_default();
-    let client_secret = get(&format!("calendar.{provider}.client_secret")).unwrap_or_default();
     let redirect = app
         .cfg()
         .get_str("calendar_oauth_redirect", &crate::appconfig::process_env);
-    let vault = vault_handle.as_ref().ok_or_else(|| {
-        ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "no_vault",
-            "secret vault is not enabled (set TATU_SECRET_KEY)",
+    // Phase A: read the client credentials from the installed vault under the
+    // lifecycle gate. The guard is `!Send`, so it must not span the live
+    // provider call below.
+    let (client_id, client_secret) = {
+        let _gate = app.vault.gate();
+        let vault = app.vault.get().ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no_vault",
+                "secret vault is not enabled (set TATU_SECRET_KEY)",
+            )
+        })?;
+        (
+            vault
+                .get(&format!("calendar.{provider}.client_id"))
+                .unwrap_or_default(),
+            vault
+                .get(&format!("calendar.{provider}.client_secret"))
+                .unwrap_or_default(),
         )
-    })?;
+    };
     // The code exchange is a live provider call; run it off the async core.
     let (provider2, code2, cid, cs, red) = (
         provider.clone(),
@@ -293,18 +303,33 @@ pub async fn calendar_oauth_callback(
     })
     .await?;
     let (access, refresh) = tokens;
-    vault
-        .put(&format!("calendar.{provider}.access_token"), &access)
-        .map_err(|_| ApiError::internal("vault write failed".into()))?;
+    // Phase B: re-resolve the installed vault under the gate. A regenerate or
+    // disable may have landed while the provider call was in flight; writing
+    // through a stale handle would encrypt `secrets.bin` under a key that is no
+    // longer installed (#615). `put_many` stores every entry in one encrypted
+    // write, so a failure leaves no partial tokens.
+    let mut entries = vec![
+        (format!("calendar.{provider}.access_token"), access),
+        ("calendar.provider".to_string(), provider.clone()),
+    ];
     if !refresh.is_empty() {
-        vault
-            .put(&format!("calendar.{provider}.refresh_token"), &refresh)
-            .map_err(|_| ApiError::internal("vault write failed".into()))?;
+        entries.insert(1, (format!("calendar.{provider}.refresh_token"), refresh));
     }
-    // Turn the provider on only after tokens are safely stored.
-    vault
-        .put("calendar.provider", &provider)
-        .map_err(|_| ApiError::internal("vault write failed".into()))?;
+    let vault_slot = app.vault.clone();
+    blocking("calendar token store", move || {
+        let _gate = vault_slot.gate();
+        let vault = vault_slot.get().ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no_vault",
+                "secret vault is not enabled (set TATU_SECRET_KEY)",
+            )
+        })?;
+        vault
+            .put_many(&entries)
+            .map_err(|_| ApiError::internal("vault write failed".into()))
+    })
+    .await?;
     app.audit
         .record("calendar_oauth", &provider, app.clock.now());
     Ok(Json(serde_json::json!({ "connected": provider })).into_response())
