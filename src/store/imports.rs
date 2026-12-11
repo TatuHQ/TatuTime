@@ -517,6 +517,24 @@ impl Store {
         let mut task_keys = Vec::new();
         let mut category_ids = Vec::new();
 
+        // The planner reports an over-ceiling default rate on a referenced
+        // create choice, but this commit also writes customer choices no row
+        // references. Refuse the batch before the first write; never clamp.
+        if batch.choices.customers.iter().any(|choice| {
+            matches!(
+                choice,
+                crate::domain::CustomerChoice::Create {
+                    default_rate_minor,
+                    ..
+                } if *default_rate_minor > crate::domain::MONEY_CEILING_MINOR
+            )
+        }) {
+            return Err(StoreError::Conflict(format!(
+                "a new customer default rate must be at most {}",
+                crate::domain::MONEY_CEILING_MINOR
+            )));
+        }
+
         for choice in &batch.choices.customers {
             if let crate::domain::CustomerChoice::Create {
                 source_client,
@@ -1530,6 +1548,45 @@ mod tests {
                 .commit_import(second_id, &duplicate.revision, Timestamp::now())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn commit_refuses_an_unreferenced_customer_create_above_the_rate_ceiling() {
+        let (_dir, store, cid, uid, cat) = fixture();
+        let mut choices = choices(cid, uid, cat);
+        // No row references this choice, so the plan never reports it; commit
+        // would otherwise create the customer with an out-of-domain rate.
+        choices.customers.push(CustomerChoice::Create {
+            source_client: "Ghost".into(),
+            name: "Ghost".into(),
+            currency: Currency("EUR".into()),
+            default_rate_minor: 100_000_001,
+        });
+        let id = Uuid::new_v4();
+        store.create_import_batch(batch(id, choices)).unwrap();
+        store
+            .stage_import_source(
+                id,
+                ImportKind::Time,
+                "time.csv",
+                csv().as_bytes(),
+                Timestamp::now(),
+            )
+            .unwrap();
+        let preview = store.import_preview(id).unwrap();
+        assert!(preview.ready, "{:?}", preview.issues);
+        let error = store
+            .commit_import(id, &preview.revision, Timestamp::now())
+            .unwrap_err();
+        assert!(matches!(error, StoreError::Conflict(_)), "{error:?}");
+        assert!(
+            store
+                .list_customers()
+                .unwrap()
+                .iter()
+                .all(|customer| customer.name != "Ghost")
+        );
+        assert!(store.list_all_entries().unwrap().is_empty());
     }
 
     #[test]

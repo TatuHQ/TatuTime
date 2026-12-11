@@ -35,6 +35,12 @@ use crate::harvest_invoices::{PdfInspection, PdfInspectionStatus};
 /// second customer/project/task/category or a second imported record.
 const IMPORT_ID_NAMESPACE: Uuid = Uuid::from_u128(0x7c5a91e2_3b404d1f_9a6e2f0d_8b1c4e77);
 
+/// The money ceiling the manual write paths already enforce: 1,000,000.00 in
+/// minor units (`domain::validate_expense_input`, `invoice::check_manual_line`,
+/// `primitives::validate_rate_minor`). An import must not persist a value the
+/// manual API refuses, because every aggregate that touches it saturates.
+pub(crate) const MONEY_CEILING_MINOR: u64 = 100_000_000;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportChoices {
@@ -545,8 +551,20 @@ fn reviewed_customer(
         Some(CustomerChoice::Create {
             source_client,
             name,
+            default_rate_minor,
             ..
         }) => {
+            if *default_rate_minor > MONEY_CEILING_MINOR {
+                issues.push(issue(
+                    source,
+                    record,
+                    None,
+                    None,
+                    "default_rate_minor",
+                    format!("rate in minor units must be at most {MONEY_CEILING_MINOR}"),
+                    true,
+                ));
+            }
             if name.trim().is_empty() || name.chars().count() > 120 {
                 issues.push(issue(
                     source,
@@ -652,6 +670,7 @@ fn reviewed_project(review: ProjectReview<'_>) -> Option<String> {
             customer_id: mapped,
             code,
             name,
+            rate_minor,
             ..
         }) => {
             if mapped.is_some_and(|mapped| mapped != customer_id) {
@@ -677,6 +696,17 @@ fn reviewed_project(review: ProjectReview<'_>) -> Option<String> {
             );
             if let Some(code) = resolved.get(&key) {
                 return Some(code.clone());
+            }
+            if *rate_minor > MONEY_CEILING_MINOR {
+                issues.push(issue(
+                    source,
+                    record,
+                    None,
+                    None,
+                    "rate_minor",
+                    format!("rate in minor units must be at most {MONEY_CEILING_MINOR}"),
+                    true,
+                ));
             }
             // The GUI sends the source code (or an empty string) plus the
             // reviewed name; prefer the source code and fall back to the name,
@@ -1216,6 +1246,34 @@ pub fn plan(
                     true,
                 ));
             }
+            if row
+                .billable_rate_minor
+                .is_some_and(|rate| rate > MONEY_CEILING_MINOR)
+            {
+                issues.push(issue(
+                    "time",
+                    Some(row.record),
+                    Some(row.line),
+                    None,
+                    "rate_minor",
+                    format!("rate in minor units must be at most {MONEY_CEILING_MINOR}"),
+                    true,
+                ));
+            }
+            if row
+                .cost_rate_minor
+                .is_some_and(|rate| rate > MONEY_CEILING_MINOR)
+            {
+                issues.push(issue(
+                    "time",
+                    Some(row.record),
+                    Some(row.line),
+                    None,
+                    "cost_rate_minor",
+                    format!("rate in minor units must be at most {MONEY_CEILING_MINOR}"),
+                    true,
+                ));
+            }
             let rate = row.billable_rate_minor.unwrap_or(0);
             let amount = row
                 .billable_amount_minor
@@ -1428,6 +1486,16 @@ pub fn plan(
                     "amount is required",
                     true,
                 ));
+            } else if amount.is_some_and(|value| value > MONEY_CEILING_MINOR) {
+                issues.push(issue(
+                    "expense",
+                    Some(row.record),
+                    Some(row.line),
+                    None,
+                    "amount_minor",
+                    format!("at most {MONEY_CEILING_MINOR}"),
+                    true,
+                ));
             }
             let key = (namespace.to_string(), source_key.clone());
             let duplicate = imported_expenses.contains(&key);
@@ -1631,6 +1699,31 @@ pub fn plan(
                 Some(&candidate.original_name),
                 "total_minor",
                 "the original invoice total is required",
+                true,
+            ));
+        }
+        if choice
+            .total_minor
+            .is_some_and(|total| total > MONEY_CEILING_MINOR)
+        {
+            issues.push(issue(
+                "invoice",
+                None,
+                None,
+                Some(&candidate.original_name),
+                "total_minor",
+                format!("at most {MONEY_CEILING_MINOR}"),
+                true,
+            ));
+        }
+        if choice.opening_paid_minor > MONEY_CEILING_MINOR {
+            issues.push(issue(
+                "invoice",
+                None,
+                None,
+                Some(&candidate.original_name),
+                "opening_paid_minor",
+                format!("at most {MONEY_CEILING_MINOR}"),
                 true,
             ));
         }
@@ -2308,6 +2401,236 @@ mod tests {
             .find(|row| row.source == "invoice")
             .unwrap();
         assert_eq!(invoice_totals.accepted_minor, 10_000);
+    }
+
+    #[test]
+    fn imported_money_above_the_ceiling_is_blocking_and_the_ceiling_is_inclusive() {
+        let f = fixture();
+
+        // An expense CSV amount over the manual ceiling blocks; exactly at the
+        // ceiling stays accepted (the manual path rejects only `> 100_000_000`).
+        let over = expense_report(&[
+            "2026-01-06,Acme,Website,WEB,Travel,Train,1000000.01,,Yes,No,Yes,Ada,Lovelace,E1,EUR",
+        ]);
+        let preview = plan_with(&f, None, Some(&over), &[], &choices(&f), &[], &[]);
+        assert!(!preview.ready);
+        assert_eq!(preview.expenses[0].decision, ImportDecision::Unresolved);
+        assert!(
+            preview.expenses[0].issues.iter().any(|issue| {
+                issue.field == "amount_minor"
+                    && issue.blocking
+                    && issue.message == "at most 100000000"
+            }),
+            "{:?}",
+            preview.expenses[0].issues
+        );
+
+        let at_ceiling = expense_report(&[
+            "2026-01-06,Acme,Website,WEB,Travel,Train,1000000.00,,Yes,No,Yes,Ada,Lovelace,E1,EUR",
+        ]);
+        let preview = plan_with(&f, None, Some(&at_ceiling), &[], &choices(&f), &[], &[]);
+        assert!(preview.ready, "{:?}", preview.expenses[0].issues);
+        assert_eq!(preview.expenses[0].decision, ImportDecision::New);
+
+        // The reviewed invoice total is validated the same way.
+        let candidates = [candidate()];
+        let mut mapping = ImportChoices {
+            invoices: vec![invoice_choice(&f, &"a".repeat(64))],
+            ..choices(&f)
+        };
+        mapping.invoices[0].total_minor = Some(100_000_001);
+        let preview = plan_with(&f, None, None, &candidates, &mapping, &[], &[]);
+        assert!(!preview.ready);
+        assert_eq!(preview.invoices[0].decision, ImportDecision::Unresolved);
+        assert!(
+            preview.invoices[0].issues.iter().any(|issue| {
+                issue.field == "total_minor"
+                    && issue.blocking
+                    && issue.message == "at most 100000000"
+            }),
+            "{:?}",
+            preview.invoices[0].issues
+        );
+
+        mapping.invoices[0].total_minor = Some(100_000_000);
+        let preview = plan_with(&f, None, None, &candidates, &mapping, &[], &[]);
+        assert!(preview.ready, "{:?}", preview.invoices[0].issues);
+        assert_eq!(preview.invoices[0].decision, ImportDecision::New);
+
+        // The reviewed opening paid amount is stored on the imported invoice.
+        mapping.invoices[0].opening_paid_minor = 100_000_001;
+        mapping.invoices[0].status = Some(InvoiceStatus::Paid);
+        let preview = plan_with(&f, None, None, &candidates, &mapping, &[], &[]);
+        assert!(!preview.ready);
+        assert!(
+            preview.invoices[0].issues.iter().any(|issue| {
+                issue.field == "opening_paid_minor"
+                    && issue.blocking
+                    && issue.message == "at most 100000000"
+            }),
+            "{:?}",
+            preview.invoices[0].issues
+        );
+
+        mapping.invoices[0].opening_paid_minor = 100_000_000;
+        let preview = plan_with(&f, None, None, &candidates, &mapping, &[], &[]);
+        assert!(preview.ready, "{:?}", preview.invoices[0].issues);
+        assert_eq!(preview.invoices[0].decision, ImportDecision::New);
+    }
+
+    #[test]
+    fn imported_time_rates_use_the_manual_ceiling() {
+        let f = fixture();
+
+        // The imported time rate and cost rate are copied into the entry
+        // snapshot, so they use the manual rate validator's ceiling.
+        let over = time_report(&[
+            "2026-01-05,Acme,Website,WEB,Design,Work,2.00,Yes,No,Ada,Lovelace,E1,1000000.01,2000000.02,50.00,100.00,EUR",
+        ]);
+        let preview = plan_with(&f, Some(&over), None, &[], &choices(&f), &[], &[]);
+        assert!(!preview.ready);
+        assert_eq!(preview.time[0].decision, ImportDecision::Unresolved);
+        assert!(
+            preview.time[0].issues.iter().any(|issue| {
+                issue.field == "rate_minor"
+                    && issue.blocking
+                    && issue.message == "rate in minor units must be at most 100000000"
+            }),
+            "{:?}",
+            preview.time[0].issues
+        );
+
+        let at_ceiling = time_report(&[
+            "2026-01-05,Acme,Website,WEB,Design,Work,2.00,Yes,No,Ada,Lovelace,E1,1000000.00,2000000.00,50.00,100.00,EUR",
+        ]);
+        let preview = plan_with(&f, Some(&at_ceiling), None, &[], &choices(&f), &[], &[]);
+        assert!(preview.ready, "{:?}", preview.time[0].issues);
+        assert_eq!(preview.time[0].decision, ImportDecision::New);
+
+        let over_cost = time_report(&[
+            "2026-01-05,Acme,Website,WEB,Design,Work,2.00,Yes,No,Ada,Lovelace,E1,65.00,130.00,1000000.01,2000000.02,EUR",
+        ]);
+        let preview = plan_with(&f, Some(&over_cost), None, &[], &choices(&f), &[], &[]);
+        assert!(!preview.ready);
+        assert_eq!(preview.time[0].decision, ImportDecision::Unresolved);
+        assert!(
+            preview.time[0].issues.iter().any(|issue| {
+                issue.field == "cost_rate_minor"
+                    && issue.blocking
+                    && issue.message == "rate in minor units must be at most 100000000"
+            }),
+            "{:?}",
+            preview.time[0].issues
+        );
+
+        let at_cost_ceiling = time_report(&[
+            "2026-01-05,Acme,Website,WEB,Design,Work,2.00,Yes,No,Ada,Lovelace,E1,65.00,130.00,1000000.00,2000000.00,EUR",
+        ]);
+        let preview = plan_with(
+            &f,
+            Some(&at_cost_ceiling),
+            None,
+            &[],
+            &choices(&f),
+            &[],
+            &[],
+        );
+        assert!(preview.ready, "{:?}", preview.time[0].issues);
+        assert_eq!(preview.time[0].decision, ImportDecision::New);
+    }
+
+    #[test]
+    fn created_project_rate_uses_the_manual_ceiling() {
+        let f = fixture();
+        let time = time_report(&[
+            "2026-01-05,Acme,Website,WEB,Design,Work,2.00,Yes,No,Ada,Lovelace,E1,65.00,130.00,50.00,100.00,EUR",
+        ]);
+        let mut create = choices(&f);
+        // Skip the task so the project's rate is the only blocking issue: the
+        // create mapping names a new project code the fixture task is not on.
+        create.tasks = vec![TaskChoice::Skip {
+            source_task: "Design".into(),
+        }];
+        create.projects = vec![ProjectChoice::Create {
+            source_client: "Acme".into(),
+            source_project: "Website".into(),
+            source_code: "WEB".into(),
+            customer_id: Some(f.cid),
+            code: "NEW".into(),
+            name: "New".into(),
+            currency: Currency("EUR".into()),
+            rate_minor: 100_000_001,
+        }];
+        let preview = plan_with(&f, Some(&time), None, &[], &create, &[], &[]);
+        assert!(!preview.ready);
+        assert_eq!(preview.blocking, 1, "{:?}", preview.time[0].issues);
+        assert!(
+            preview.time[0].issues.iter().any(|issue| {
+                issue.field == "rate_minor"
+                    && issue.blocking
+                    && issue.message == "rate in minor units must be at most 100000000"
+            }),
+            "{:?}",
+            preview.time[0].issues
+        );
+
+        create.projects = vec![ProjectChoice::Create {
+            source_client: "Acme".into(),
+            source_project: "Website".into(),
+            source_code: "WEB".into(),
+            customer_id: Some(f.cid),
+            code: "NEW".into(),
+            name: "New".into(),
+            currency: Currency("EUR".into()),
+            rate_minor: 100_000_000,
+        }];
+        let preview = plan_with(&f, Some(&time), None, &[], &create, &[], &[]);
+        assert!(preview.ready, "{:?}", preview.time[0].issues);
+        assert_eq!(preview.time[0].decision, ImportDecision::New);
+    }
+
+    #[test]
+    fn created_customer_default_rate_uses_the_manual_ceiling() {
+        let f = fixture();
+        let expense = expense_report(&[
+            "2026-01-06,Acme,Website,WEB,Travel,Train,12.00,,Yes,No,Yes,Ada,Lovelace,E1,EUR",
+        ]);
+        let mut create = choices(&f);
+        // The expense needs no project, so the customer's default rate is the
+        // only monetary review value under test.
+        create.customers = vec![CustomerChoice::Create {
+            source_client: "Acme".into(),
+            name: "Acme".into(),
+            currency: Currency("EUR".into()),
+            default_rate_minor: 100_000_001,
+        }];
+        create.projects = vec![ProjectChoice::Skip {
+            source_client: "Acme".into(),
+            source_project: "Website".into(),
+            source_code: "WEB".into(),
+        }];
+        let preview = plan_with(&f, None, Some(&expense), &[], &create, &[], &[]);
+        assert!(!preview.ready);
+        assert_eq!(preview.blocking, 1, "{:?}", preview.expenses[0].issues);
+        assert!(
+            preview.expenses[0].issues.iter().any(|issue| {
+                issue.field == "default_rate_minor"
+                    && issue.blocking
+                    && issue.message == "rate in minor units must be at most 100000000"
+            }),
+            "{:?}",
+            preview.expenses[0].issues
+        );
+
+        create.customers = vec![CustomerChoice::Create {
+            source_client: "Acme".into(),
+            name: "Acme".into(),
+            currency: Currency("EUR".into()),
+            default_rate_minor: 100_000_000,
+        }];
+        let preview = plan_with(&f, None, Some(&expense), &[], &create, &[], &[]);
+        assert!(preview.ready, "{:?}", preview.expenses[0].issues);
+        assert_eq!(preview.expenses[0].decision, ImportDecision::New);
     }
 
     #[test]
