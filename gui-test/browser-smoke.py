@@ -2085,8 +2085,7 @@ class Gate:
             "the seeded draft to appear in the All tab",
         )
         self.marionette.script(
-            find + "if (row) { Array.prototype.forEach.call(row.querySelectorAll('button'),"
-            " function (b) { if (b.textContent.trim() === 'Preview') b.click(); }); }"
+            find + "if (row) { row.click(); }"
             "return true;"
         )
         self.wait_script(
@@ -2480,7 +2479,7 @@ class Gate:
             window.__originalPdfWorker = window.Worker;
             window.Worker = class extends EventTarget { postMessage() {} terminate() {} };
             [...document.querySelectorAll('#invoice-table tbody button')]
-                .find(button => button.textContent === 'Preview').click();
+                .find(button => button.textContent === 'Open').click();
             return true;
         """)
         try:
@@ -2683,9 +2682,18 @@ class Gate:
                 document.getElementById('ip-close').click();
                 const row = [...document.querySelectorAll('#invoice-table tbody tr')]
                     .find(node => node.textContent.includes(%s));
-                [...row.querySelectorAll('button')].find(button => button.textContent === 'Edit').click();
+                row.click();
                 return true;
             """ % json.dumps(invoice["number"]))
+            self.wait_script(
+                "[...document.querySelectorAll('#ip-row-actions button')].some(button => button.textContent === 'Edit')",
+                "the saved draft detail to reopen with its Edit action",
+            )
+            self.marionette.script("""
+                [...document.querySelectorAll('#ip-row-actions button')]
+                    .find(button => button.textContent === 'Edit').click();
+                return true;
+            """)
             self.wait_script("document.getElementById('invoice-editor').open", "stored draft editor")
             self.check("reopening a draft preserves document fields and manual type",
                        self.marionette.script("""
@@ -2700,7 +2708,13 @@ class Gate:
             self.check("optional tracked import skips the customer wizard step",
                        self.marionette.script("return !document.getElementById('iw-step2').hidden && !document.getElementById('invoice-editor').open;"))
             self.marionette.script("document.getElementById('iw-close').click(); return true;")
-            self.drain_console("invoice workspace")
+            # The preview render (ed-preview) paints the embedded invoice fonts,
+            # so Firefox's font sanitizer reports its benign "adjusting limit"
+            # warnings — the same ones the invoice-detail audit allows.
+            self.drain_console(
+                "invoice workspace",
+                allow=("downloadable font: glyf: Number of composite points",),
+            )
         finally:
             self.marionette.call("WebDriver:SetWindowRect", original)
 

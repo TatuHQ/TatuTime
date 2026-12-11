@@ -346,9 +346,19 @@ const SPA_ROUTES: &[&str] = &[
     "/settings/security",
 ];
 
+/// GUI page routes with a dynamic tail. `#624` added `/invoices/<uuid>`: the
+/// invoice detail sub-page serves the same shell as `/invoices`, and the client
+/// router parses the id out of `location.pathname`. The client mirror is
+/// `DYNAMIC_ROUTES` in `web/js/route.js`; `tests::route_parity` keeps the two
+/// in step.
+const SPA_PREFIXES: &[&str] = &["/invoices/"];
+
 fn spa_page(path: &str) -> bool {
     let p = path.trim_end_matches('/').to_ascii_lowercase();
     SPA_ROUTES.contains(&p.as_str())
+        || SPA_PREFIXES
+            .iter()
+            .any(|prefix| p.starts_with(prefix) && p.len() > prefix.len())
 }
 
 #[cfg(test)]
@@ -358,9 +368,37 @@ mod tests {
     /// #264: pin the GUI route table to the server allowlist so the two can
     /// never drift apart silently. `web/js/route.js`'s `TAB_ROUTES` values name
     /// every view; `""`, `/timesheets` and `/settings` are the server-only
-    /// aliases the client router canonicalises (`normaliseRoute`).
+    /// aliases the client router canonicalises (`normaliseRoute`). #624 adds
+    /// the dynamic `/invoices/:id` route, mirrored by `DYNAMIC_ROUTES` on the
+    /// client and the `/invoices/` prefix rule on the server.
     mod route_parity {
-        use super::SPA_ROUTES;
+        use super::{SPA_PREFIXES, SPA_ROUTES};
+
+        /// Pull every '/'-prefixed single-quoted literal out of a JS source
+        /// block. Deliberately dumb text scraping: it has no JS parser to skew
+        /// and fails loudly on any edit.
+        fn quoted_route_literals(block: &str) -> Vec<String> {
+            let mut out: Vec<String> = Vec::new();
+            let bytes = block.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'\'' => {
+                        let Some(rel) = block[i + 1..].find('\'') else {
+                            i += 1;
+                            continue;
+                        };
+                        let lit = &block[i + 1..i + 1 + rel];
+                        if lit.starts_with('/') {
+                            out.push(lit.to_string());
+                        }
+                        i += 1 + rel + 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            out
+        }
 
         #[test]
         fn gui_routes_match_spa_allowlist() {
@@ -374,28 +412,8 @@ mod tests {
                 + start;
             // Pull every '/'-prefixed single-quoted literal out of the
             // TAB_ROUTES object (the keys are bare tab ids, so only the route
-            // values match). This is deliberately dumb text scraping: it has no
-            // JS parser to skew and fails loudly on any edit.
-            let block = &GUI[start..end];
-            let mut from_js: Vec<String> = Vec::new();
-            let bytes = block.as_bytes();
-            let mut i = 0;
-            while i < bytes.len() {
-                match bytes[i] {
-                    b'\'' => {
-                        let Some(rel) = block[i + 1..].find('\'') else {
-                            i += 1;
-                            continue;
-                        };
-                        let lit = &block[i + 1..i + 1 + rel];
-                        if lit.starts_with('/') {
-                            from_js.push(lit.to_string());
-                        }
-                        i += 1 + rel + 1;
-                    }
-                    _ => i += 1,
-                }
-            }
+            // values match).
+            let mut from_js = quoted_route_literals(&GUI[start..end]);
             for alias in ["", "/timesheets", "/reports", "/settings"] {
                 from_js.push(alias.to_string());
             }
@@ -410,6 +428,50 @@ mod tests {
                 from_js, server,
                 "TAB_ROUTES (web/js/route.js) drifted from spa_page (src/lib.rs)"
             );
+
+            // #624: the dynamic routes are their own list; each `/:prefix/:param`
+            // pattern must have a matching `/prefix/` prefix rule in spa_page.
+            let dyn_start = GUI
+                .find("const DYNAMIC_ROUTES")
+                .expect("DYNAMIC_ROUTES missing from web/js/route.js");
+            let dyn_end = GUI[dyn_start..]
+                .find(']')
+                .expect("DYNAMIC_ROUTES closing ] missing")
+                + dyn_start;
+            let mut from_js_prefixes: Vec<String> = quoted_route_literals(&GUI[dyn_start..dyn_end])
+                .into_iter()
+                .map(|route| {
+                    route
+                        .split(':')
+                        .next()
+                        .expect("dynamic route must carry a :param")
+                        .to_string()
+                })
+                .collect();
+            from_js_prefixes.sort();
+            from_js_prefixes.dedup();
+
+            let mut server_prefixes: Vec<String> =
+                SPA_PREFIXES.iter().map(|s| s.to_string()).collect();
+            server_prefixes.sort();
+            server_prefixes.dedup();
+
+            assert_eq!(
+                from_js_prefixes, server_prefixes,
+                "DYNAMIC_ROUTES (web/js/route.js) drifted from spa_page (src/lib.rs)"
+            );
         }
+    }
+
+    /// #624: the invoice detail sub-page serves the shell for any `/invoices/`
+    /// tail, while `/invoices` itself stays exact and `/api` is never a shell.
+    #[test]
+    fn invoice_detail_prefix_serves_the_shell() {
+        assert!(spa_page("/invoices/some-uuid"));
+        assert!(spa_page("/invoices/ABC-123")); // case-insensitive
+        assert!(spa_page("/invoices/some-uuid/")); // trailing slash ignored
+        assert!(spa_page("/invoices")); // exact list route still works
+        assert!(!spa_page("/invoicesx")); // not a prefix match
+        assert!(!spa_page("/api/invoices/some-uuid")); // the API is never the shell
     }
 }

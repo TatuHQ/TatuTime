@@ -117,8 +117,10 @@ function setup({
       calls: () => window.calls,
     };`);
     window.document.getElementById('panel-invoices').hidden = false;
-    // The detail panel is open whenever `#ip-send` is reachable; jsdom refuses
-    // to focus a control inside a hidden subtree, so mirror that state.
+    // The detail page is open whenever `#ip-send` is reachable; jsdom refuses
+    // to focus a control inside a hidden subtree, so mirror that state (#624
+    // moved the preview into the dedicated detail sub-page).
+    window.document.getElementById('invoice-detail-page').hidden = false;
     window.document.getElementById('invoice-preview').hidden = false;
     window.t.seed();
     return { dom, document: window.document, window, t: window.t };

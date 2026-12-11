@@ -2216,6 +2216,31 @@ dialog.p-modal::backdrop {
    margin-top: .8rem;
 }
 
+/* #624: the detail sub-page owns the preview card now, so it reads full-width
+   the way the old inline register-column placement did. */
+#invoice-detail-page #invoice-preview {
+   max-width: none;
+   margin-top: 0;
+}
+
+/* #624: the status chip + Superseded/Correction badges ride under the title. */
+.ip-status {
+   display: flex;
+   flex-wrap: wrap;
+   align-items: center;
+   gap: .4rem;
+   margin: .2rem 0 .5rem;
+}
+
+#ip-receipts-list {
+   margin: .3rem 0 .7rem;
+   padding-left: 1.2rem;
+}
+
+#ip-receipts-list li {
+   margin: .15rem 0;
+}
+
 .ip-head {
    display: flex;
    align-items: baseline;

@@ -285,8 +285,25 @@ export function wireDialogClose(dialog, onCancel) {
   });
 }
 
+let lastAnnounce = null;
+
 export function announce(msg) {
-  $('live-region').textContent = msg;
+  const region = $('live-region');
+  // Clear first, then set, so the text is repainted synchronously (the many
+  // synchronous live-region assertions in the GUI harness depend on it).
+  region.textContent = '';
+  region.textContent = msg;
+  // An identical repeat is a no-op to assistive tech once the synchronous set
+  // lands (the text is unchanged), so clear + re-set on the next frame to force
+  // a re-announcement. Guarded to repeats only: a fresh message already changes
+  // the text, and this keeps the harness's `live-region` snapshot reads stable.
+  if (msg === lastAnnounce && typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      region.textContent = '';
+      requestAnimationFrame(() => { region.textContent = msg; });
+    });
+  }
+  lastAnnounce = msg;
 }
 
 // ---------------------------------------------------------- single flight --
