@@ -701,11 +701,20 @@
                 <nav class="day-nav" aria-label="Change year">
                   <button type="button" id="inv-year-prev" aria-label="Previous year" title="Previous year"><i
                       class="p-icon--chevron-left" aria-hidden="true"></i></button>
-                  <span id="inv-chart-title" class="day-label">Open vs closed by month</span>
+                  <span id="inv-chart-title" class="day-label">Invoice status by month</span>
                   <button type="button" id="inv-year-next" aria-label="Next year" title="Next year"><i
                       class="p-icon--chevron-right" aria-hidden="true"></i></button>
                 </nav>
-                <div id="inv-chart" role="img" aria-label="Monthly open versus closed amounts"></div>
+                <div id="inv-chart" role="img" aria-label="Monthly invoice status amounts"></div>
+                <!-- #623: the four fills are named in text, so the stacked
+                 composition is never read by colour alone. Decorative swatches,
+                 real labels. -->
+                <ul class="inv-legend" role="list" aria-label="Invoice status colours">
+                  <li><span class="inv-legend-swatch draft" aria-hidden="true"></span>Draft</li>
+                  <li><span class="inv-legend-swatch sent" aria-hidden="true"></span>Sent</li>
+                  <li><span class="inv-legend-swatch late" aria-hidden="true"></span>Late</li>
+                  <li><span class="inv-legend-swatch paid" aria-hidden="true"></span>Paid</li>
+                </ul>
                 <!-- One honest line about the numbers: the exchange rate used when
                  currencies are combined, or why they are not. Announced politely
                  the way the rest of the page announces derived state. -->

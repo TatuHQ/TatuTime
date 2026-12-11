@@ -1784,14 +1784,15 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
 // ---- INVOICE OVERVIEW (#135): tabs, search, sort, columns, tiles, keyboard ----
 {
   window.document.getElementById('tab-invoices').dispatchEvent(new window.Event('click', { bubbles: true }));
-  await waitFor(() => window.document.getElementById('inv-chart').querySelectorAll('.inv-bar').length === 24, {
+  await waitFor(() => window.document.getElementById('inv-chart').querySelectorAll('.inv-bar').length === 48, {
     message: 'the promoted invoice-trends chart to render',
   });
   // #349: the Total open / Paid in tiles are retired; the promoted Trends
   // section is the page's topmost content block, carries the chart, and hosts
-  // the relocated #inv-year-label.
-  check('promoted Trends chart renders 24 bars with the relocated year label (#135/#349)',
-    window.document.getElementById('inv-chart').querySelectorAll('.inv-bar').length === 24
+  // the relocated #inv-year-label. #623: four stacked status segments per month.
+  check('promoted Trends chart renders 48 stacked segments with the relocated year label (#135/#349/#623)',
+    window.document.getElementById('inv-chart').querySelectorAll('.inv-bar').length === 48
+    && window.document.getElementById('inv-chart').querySelectorAll('.inv-col-chart').length === 12
     && /^\d{4}$/.test(window.document.getElementById('inv-year-label').textContent)
     && !!window.document.querySelector('#invoice-trends .p-card #inv-chart'));
   // #F: the year stepper is the app's own date bar — the same markup and skin as
@@ -1810,17 +1811,25 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
     monthLabels.join(',') === 'Jan,Feb,Mar,Apr,May,Jun,Jul,Aug,Sep,Oct,Nov,Dec'
     && shortLabels.length === 12
     && shortLabels.every((s) => s.getAttribute('aria-hidden') === 'true' && s.textContent.length === 1));
-  // #F: hovering a bar names the month and the year beside both series, the
-  // second of which is Closed (paid or written off), never "Paid".
+  // #623 review: the fills are named in text right under the chart, so the
+  // stack never depends on hue alone.
+  const legendLabels = [...window.document.querySelectorAll('#inv-chart + .inv-legend li')]
+    .map((li) => li.textContent.trim());
+  check('the chart legend names Draft, Sent, Late and Paid in text (#623)',
+    legendLabels.join(',') === 'Draft,Sent,Late,Paid');
+  // #623: hovering a segment names the month, the year and that one status.
   const firstBarTitle = (window.document.querySelector('#inv-chart .inv-bar')?.getAttribute('title')) || '';
-  check('hovering a bar names the month, the year and both series (#F)',
-    /^(January|February|March|April|May|June|July|August|September|October|November|December) \d{4} \u2014 Open .+ \u00b7 Closed .+$/.test(firstBarTitle));
+  check('hovering a segment names the month, the year and its status (#623)',
+    /^(January|February|March|April|May|June|July|August|September|October|November|December) \d{4} \u2014 (Draft|Sent|Late|Paid) .+$/.test(firstBarTitle));
   // No base_currency is set for the harness data dir, so nothing may be
-  // converted and no rate may be invented: the note is silent for a
-  // single-currency set, and never mentions a rate.
+  // converted and no rate may be invented: the note never mentions a rate, and
+  // it does state the unit basis and the written-off exclusion (#623).
   const chartNote = byId('inv-chart-note');
   check('no rate is invented when no base currency is configured (#F)',
     !!chartNote && !/=/.test(chartNote.textContent));
+  check('the note states the unit basis and the written-off exclusion (#623)',
+    !!chartNote && /By invoice period end in [A-Z]{3}\./.test(chartNote.textContent)
+    && /Written-off invoices are excluded\./.test(chartNote.textContent));
   const countRows = () => window.document.querySelectorAll('#invoice-table tbody tr').length;
   const openRows = countRows();
   window.document.getElementById('inv-tab-all').dispatchEvent(new window.Event('click', { bubbles: true }));
