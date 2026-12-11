@@ -7,7 +7,7 @@ import { catalogItems } from './billing.js';
 import { startApp, switchTab } from './boot.js';
 import { $, announce, askConfirm, askPrompt, clearFormError, el, formatMoney, iconActionsCell, panelRefresh, rowAction, showFormError, singleFlight, statusChip } from './dom.js';
 import { convertMinor, currencyCode, fetchRateQuote } from './fx.js';
-import { applyRoute, normaliseRoute } from './route.js';
+import { applyRoute, normaliseRoute, setActiveInvoiceDetail } from './route.js';
 import { createSeqGuard } from './seq.js';
 import { closeSelectMenus, enhanceSelect } from './select.js';
 import { pdfDeadline, renderPdfDocument } from './pdf.js';
@@ -40,74 +40,11 @@ async function refreshInvoicesBody() {
   const invoices = dashFilter(data.invoices || []); // #135 filters + sort
   const tbody = $('invoice-table').querySelector('tbody');
   tbody.textContent = '';
-  const action = rowAction; // #189: shared builder
   for (const inv of invoices) {
-    const actions = [];
     // Balance semantics (#114): legacy paid docs without a ledger count as
     // fully settled; a written-off balance is forgiven, not outstanding.
     const balance = invBalance(inv); // #189: shared semantic
     const open = isOpenInvoice(inv);
-    const superseded = Boolean(inv.superseded_by);
-    const edit = () => action('link', 'Edit',
-      () => api.get(`/invoices/${seg(inv.id)}`).then(edOpen, (e) => announce(e.message)),
-      'Edit, or create a correction revision of, this invoice', 'edit');
-    const remove = () => action('danger', 'Delete', () => removeInvoice(inv.id),
-      'Delete this invoice, its archived PDF and any recorded payments', 'delete');
-    if (superseded) {
-      // History only: the active correction revision owns the live actions,
-      // but every invoice can still be deleted outright.
-      actions.push(
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the superseded original PDF', 'file'),
-        remove(),
-      );
-    } else if (inv.status === 'draft') {
-      actions.push(
-        edit(),
-        action('link', 'Issue', () => issueInvoice(inv), 'Issue invoice', 'credit-card'),
-        action('danger', 'Delete', () => removeInvoice(inv.id), 'Delete invoice', 'delete'),
-      );
-    } else if (open) {
-      actions.push(
-        edit(),
-        action('link', 'Record payment', () => recordPayment(inv, balance),
-          'Record a full or partial payment (partly paid keeps the rest open)', 'credit-card'),
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the archived invoice PDF', 'file'),
-        action('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
-          'Choose recipients and send this invoice (PDF attached)', 'contact'),
-        action('link', 'Email copy', () => emailInvoiceCopy(inv),
-          'Send a PDF copy to the accountant (address from Settings)', 'email'),
-        action('danger', 'Write off', () => writeOffInvoice(inv, balance),
-          'Forgive the remaining balance (final; excluded from outstanding)', 'ignored'),
-        remove(),
-      );
-    } else if (inv.status === 'paid') {
-      actions.push(
-        edit(),
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the archived invoice PDF', 'file'),
-        action('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
-          'Choose recipients and send this invoice (PDF attached)', 'contact'),
-        action('link', 'Email copy', () => emailInvoiceCopy(inv),
-          'Send a PDF copy to the accountant (address from Settings)', 'email'),
-        remove(),
-      );
-    } else {
-      // Written off: the corrected document can still be revised and resent.
-      actions.push(
-        edit(),
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the archived invoice PDF', 'file'),
-        remove(),
-      );
-    }
-    // #133: selecting the row (its Preview button, a click anywhere on the
-    // row, or Enter with the row focused) opens the live document preview.
-    actions.unshift(
-      action('link', 'Preview', (evt) => openInvoicePreview(inv, evt.currentTarget),
-        'Preview this invoice document', 'show'),
-    );
     // The frozen subject (#354): snapshot at issue, display only. It rides
     // under the invoice number as a quiet subtitle, never as a new column and
     // never as editable text.
@@ -116,14 +53,18 @@ async function refreshInvoicesBody() {
       el('tr', {
         attrs: {
           tabindex: '0',
-          'aria-label': `Invoice ${inv.number}${subject ? ` — ${subject}` : ''} — activate to preview`,
+          'aria-label': `Invoice ${inv.number}${subject ? ` — ${subject}` : ''} — activate to open`,
         },
+        data: { invoiceId: inv.id },
         on: {
+          // #624: selecting the row (its Open button, a click anywhere on the
+          // row, or Enter with the row focused) opens the dedicated detail
+          // page; the row itself is the opener focus returns to on Back.
           click: (e) => {
-            if (!e.target.closest('button')) openInvoicePreview(inv, null);
+            if (!e.target.closest('button')) openInvoiceDetail(inv.id, e.currentTarget);
           },
           keydown: (e) => {
-            if (e.key === 'Enter') openInvoicePreview(inv, e.currentTarget);
+            if (e.key === 'Enter') openInvoiceDetail(inv.id, e.currentTarget);
           },
         },
       }, [
@@ -136,10 +77,6 @@ async function refreshInvoicesBody() {
         el('td', { cls: 'num', text: `${inv.currency} ${formatMoney(inv.total_minor)}` }),
         el('td', { cls: 'num', text: open ? `${inv.currency} ${formatMoney(balance)}` : '\u2014' }),
         el('td', {}, [
-          // The chip's second argument is the emphasis flag, and `open` here is
-          // isOpenInvoice (collectable now): sent and partly paid read positive
-          // while draft, paid and written off stay neutral. The label is the
-          // ratified lifecycle vocabulary (#349) -- presentation only.
           statusChip(statusLabel(inv.status), open),
           inv.superseded_by
             ? el('span', {
@@ -153,10 +90,13 @@ async function refreshInvoicesBody() {
               attrs: { title: 'Correction revision of the earlier document with the same number' },
             }, [statusChip('Correction')])
             : null,
-          // Import provenance is history, not a second status: it is shown as
-          // an Imported entry in the invoice timeline instead of a chip here.
         ]),
-        iconActionsCell(actions),
+        iconActionsCell([
+          // #624: the register row is a single entry point into the detail page;
+          // the lifecycle actions moved there (detailActions, rendered on open).
+          rowAction('link', 'Open', (evt) => openInvoiceDetail(inv.id, evt.currentTarget.closest('tr')),
+            'Open this invoice', 'show'),
+        ]),
       ]),
     );
   }
@@ -165,14 +105,18 @@ async function refreshInvoicesBody() {
     ? 'No invoices match the current filters.'
     : 'No invoices yet.';
   if (invoicePreview) {
-    const fresh = invoices.find((i) => i.id === invoicePreview.id);
+    // #624: the detail page re-renders from the *unfiltered* list, so a payment
+    // or write-off that moves the invoice out of the active register filter
+    // still updates the open document instead of tearing it down.
+    const fresh = (data.invoices || []).find((i) => i.id === invoicePreview.id);
     if (fresh) {
       const opener = invoicePreview.opener;
       // #349: awaited so callers that act on the refreshed panel (the delivery
       // actions) see the new render and history, not the pre-action state.
       await openInvoicePreview({ ...fresh }, opener && document.contains(opener) ? opener : null);
     } else {
-      closeInvoicePreview();
+      // The invoice is genuinely gone (deleted) — close the detail and return.
+      closeInvoiceDetail();
     }
   }
   await refreshInvoiceSummary(data.invoices || []); // #189: reuse the list we just fetched
@@ -1111,7 +1055,11 @@ export function dashRenderOverview(invoices) {
 // ------------------------------------------- invoice detail panel (#349) --
 //
 // Selecting a register row opens the invoice detail view (#133): the invoice's
-// *rendered document*, its activity history, and the two delivery actions.
+// *rendered document*, its activity history, and the delivery actions. #624
+// moves it from an inline region into the dedicated `/invoices/{id}` sub-page:
+// the register row is now a single "Preview" entry point, and the lifecycle
+// actions (Issue / Record payment / Email / Email copy / Write off / Delete /
+// Edit) render on the detail page next to the document they act on.
 //
 // The document is the live render from GET /invoices/{id}/pdf/preview, fetched
 // with the app's own credentialed request and framed from a client-side blob:
@@ -1121,6 +1069,77 @@ export function dashRenderOverview(invoices) {
 // already permits. Nothing the server returns is ever inserted as markup: the
 // document is a binary body, and every string of the history enters the DOM
 // through textContent / the el() builder.
+
+/// The invoice lifecycle actions the detail page carries, relocated from the old
+/// register row (#624). Download PDF and Record payment already live on the
+/// detail page (`#ip-download`, `#ip-record-payment`), so they are not repeated
+/// here; only the actions without a canonical control are rendered: Edit (or a
+/// correction revision), Issue, Email, Email copy, Write off and Delete.
+function detailActions(inv) {
+  const balance = invBalance(inv);
+  const open = isOpenInvoice(inv);
+  const superseded = Boolean(inv.superseded_by);
+  const edit = () => rowAction('link', 'Edit',
+    () => api.get(`/invoices/${seg(inv.id)}`).then(edOpen, (e) => announce(e.message)),
+    'Edit, or create a correction revision of, this invoice', 'edit');
+  const remove = () => rowAction('danger', 'Delete', () => removeInvoice(inv.id),
+    'Delete this invoice, its archived PDF and any recorded payments', 'delete');
+  if (superseded) {
+    // History only: the active correction revision owns the live actions,
+    // but every invoice can still be deleted outright.
+    return [remove()];
+  }
+  if (inv.status === 'draft') {
+    return [
+      edit(),
+      rowAction('link', 'Issue', () => issueInvoice(inv), 'Issue invoice', 'credit-card'),
+      rowAction('danger', 'Delete', () => removeInvoice(inv.id), 'Delete invoice', 'delete'),
+    ];
+  }
+  if (open) {
+    return [
+      edit(),
+      rowAction('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
+        'Choose recipients and send this invoice (PDF attached)', 'contact'),
+      rowAction('link', 'Email copy', () => emailInvoiceCopy(inv),
+        'Send a PDF copy to the accountant (address from Settings)', 'email'),
+      rowAction('danger', 'Write off', () => writeOffInvoice(inv, balance),
+        'Forgive the remaining balance (final; excluded from outstanding)', 'ignored'),
+      remove(),
+    ];
+  }
+  if (inv.status === 'paid') {
+    return [
+      edit(),
+      rowAction('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
+        'Choose recipients and send this invoice (PDF attached)', 'contact'),
+      rowAction('link', 'Email copy', () => emailInvoiceCopy(inv),
+        'Send a PDF copy to the accountant (address from Settings)', 'email'),
+      remove(),
+    ];
+  }
+  // Written off: the corrected document can still be revised and resent.
+  return [edit(), remove()];
+}
+
+/// Swap the two invoice sub-pages: the register list and the detail document.
+/// Both live inside `#panel-invoices`; exactly one is shown at a time.
+export function showInvoiceListPage() {
+  $('invoice-detail-page').hidden = true;
+  $('invoice-list-page').hidden = false;
+}
+
+function showInvoiceDetailPage() {
+  $('invoice-list-page').hidden = true;
+  $('invoice-detail-page').hidden = false;
+}
+
+/// Focus the detail page heading so keyboard/screen-reader users land on the
+/// document the route just opened (never on the rail the click came from).
+function focusInvoiceDetailHeading() {
+  const heading = $('ip-title');
+  if (heading && typeof heading.focus === 'function') heading.focus({ preventScroll: true });
+}
 
 export let invoicePreview = null; // { id, inv, opener }
 
@@ -1149,6 +1168,7 @@ function releasePreviewPdfUrl() {
 /// frame a document, report a failure, or own a blob URL.
 let previewRenderSeq = 0;
 let timelineRenderSeq = 0;
+let receiptsRenderSeq = 0;
 
 /// True while `seq`'s render is still the one the panel wants: the newest render
 /// *and* still the invoice on screen. Both halves are needed -- a close-and-
@@ -1308,6 +1328,32 @@ async function renderTimeline(inv) {
   }
 }
 
+function receiptsRenderCurrent(seq, id) {
+  return seq === receiptsRenderSeq && invoicePreview !== null && invoicePreview.id === id;
+}
+
+/// Render the invoice's expense receipts (names only, from
+/// GET /invoices/{id}/receipts) into the detail page. An empty list hides the
+/// section; a failure hides it too rather than fabricating a name.
+async function renderReceipts(inv) {
+  const section = $('ip-receipts');
+  const list = $('ip-receipts-list');
+  const seq = ++receiptsRenderSeq;
+  list.textContent = '';
+  section.hidden = true;
+  const id = inv.id;
+  try {
+    const data = await api.get(`/invoices/${seg(id)}/receipts`);
+    if (!receiptsRenderCurrent(seq, id)) return;
+    const receipts = (data.receipts || []).filter((receipt) => receipt && receipt.name);
+    if (receipts.length === 0) return;
+    for (const receipt of receipts) list.appendChild(el('li', { text: receipt.name }));
+    section.hidden = false;
+  } catch {
+    // A 403/404 (or network failure) hides the section; it never blocks the page.
+  }
+}
+
 /// `View message`: what was *retained* about an email send -- the recipient, the
 /// subject, the From identity and the transport it went through. The message
 /// body was deliberately never persisted, so the popup presents itself as the
@@ -1356,13 +1402,43 @@ export async function openInvoicePreview(inv, opener) {
   previewTimeline = [];
   const card = $('invoice-preview');
   card.hidden = false;
-  // #349: the detail panel carries no amounts/facts readout beside the
-  // document -- the invoice's identity travels on the framed document's own
-  // accessible name (the iframe title). #354 adds only its frozen subject as a
-  // plain-text subtitle and one sentence about when it was frozen; the region
-  // is still the rendered PDF plus that identity and the history.
+  // #624: the page heading names the invoice the route opened, so a screen
+  // reader identifies the document at a glance.
+  $('ip-title').textContent = `Invoice ${inv.number}`;
+  // #349: the invoice's identity travels on the framed document's own
+  // accessible name (the iframe title). #354 adds its frozen subject as a
+  // plain-text subtitle and one sentence about when it was frozen; #624 adds
+  // the status chip, badges and a small totals/balance readout. The region is
+  // the rendered PDF plus that identity and the history.
   const draft = inv.status === 'draft';
   const superseded = Boolean(inv.superseded_by);
+  // #624: the detail page carries the register's identity facts — the status
+  // chip and the Superseded/Correction badges — and a small totals/balance
+  // readout. All plain text through textContent, never markup.
+  const statusHost = $('ip-status');
+  statusHost.textContent = '';
+  statusHost.appendChild(statusChip(statusLabel(inv.status), isOpenInvoice(inv)));
+  if (inv.superseded_by) {
+    statusHost.appendChild(el('span', {
+      cls: 'inv-imported',
+      attrs: { title: 'Superseded by a correction revision; this document stays as history' },
+    }, [statusChip('Superseded')]));
+  }
+  if (inv.supersedes) {
+    statusHost.appendChild(el('span', {
+      cls: 'inv-imported',
+      attrs: { title: 'Correction revision of the earlier document with the same number' },
+    }, [statusChip('Correction')]));
+  }
+  const summary = $('ip-summary');
+  summary.textContent = '';
+  const summaryRow = (label, value) => {
+    summary.appendChild(el('dt', { text: label }));
+    summary.appendChild(el('dd', { text: value }));
+  };
+  summaryRow('Total', `${inv.currency} ${formatMoney(inv.total_minor)}`);
+  summaryRow('Balance', isOpenInvoice(inv)
+    ? `${inv.currency} ${formatMoney(invBalance(inv))}` : '\u2014');
   // A superseded original is history: only its PDF is offered here. The active
   // correction revision owns delivery and payment.
   $('ip-send').hidden = superseded;
@@ -1500,9 +1576,24 @@ export async function openInvoicePreview(inv, opener) {
   // Download still means the *archived* document (#113), which a draft does not
   // have yet, so it stays hidden for a draft while the live render is framed.
   $('ip-download').hidden = inv.status === 'draft';
+  // #624: the lifecycle actions relocated from the register row. Re-render
+  // keeps focus on the same action (an action's own re-render replaces the
+  // buttons under the cursor), so a keyboard user is not dropped to the top.
+  const actionsHost = $('ip-row-actions');
+  const focusedLabel = actionsHost.contains(document.activeElement)
+    ? document.activeElement.textContent
+    : null;
+  actionsHost.textContent = '';
+  for (const button of detailActions(inv)) actionsHost.appendChild(button);
+  if (focusedLabel) {
+    const target = [...actionsHost.querySelectorAll('button')]
+      .find((b) => b.textContent === focusedLabel);
+    if (target && typeof target.focus === 'function') target.focus();
+    else focusInvoiceDetailHeading();
+  }
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   if (!reopening) announce(`Previewing invoice ${inv.number}.`);
-  await Promise.all([renderPreviewPdf(inv), renderTimeline(inv)]);
+  await Promise.all([renderPreviewPdf(inv), renderTimeline(inv), renderReceipts(inv)]);
 }
 
 export function closeInvoicePreview() {
@@ -1514,27 +1605,86 @@ export function closeInvoicePreview() {
   $('ip-pdf').textContent = '';
   $('ip-pdf-state').hidden = true;
   $('ip-pdf-state').textContent = '';
+  $('ip-title').textContent = 'Invoice document';
   $('ip-subject').textContent = '';
   $('ip-subject').hidden = true;
+  $('ip-status').textContent = '';
+  $('ip-summary').textContent = '';
+  $('ip-row-actions').textContent = '';
   $('ip-document-note').textContent = '';
   $('ip-document-note').hidden = true;
   $('ip-timeline').textContent = '';
   $('ip-timeline-state').hidden = true;
   $('ip-timeline-state').textContent = '';
+  $('ip-receipts').hidden = true;
+  $('ip-receipts-list').textContent = '';
   $('invoice-preview').hidden = true;
   if (opener && document.contains(opener)) opener.focus();
 }
 
-// Open a specific invoice's preview from another view — the Timesheets lock
-// links call this: show the Invoices panel, refresh the register, then
-// preview exactly that invoice. Admin-tier like every invoice surface; the
-// lock links only render for users whose lock index saw the invoice.
+/// Open the dedicated invoice detail sub-page (`/invoices/{id}`): switch to the
+/// Invoices section, push the URL (a push, so the browser Back button returns
+/// to `/invoices`), then fetch and render the invoice document and move focus
+/// to the page heading. `opener` is the register row focus returns to on Back.
+/// Returns false when the Invoices section is unavailable or the load failed.
+export async function openInvoiceDetail(id, opener = null) {
+  const tab = $('tab-invoices');
+  if (!tab || tab.hidden) {
+    setActiveInvoiceDetail(null);
+    return false;
+  }
+  switchTab('tab-invoices');
+  setActiveInvoiceDetail(id);
+  showInvoiceDetailPage();
+  if (window.location.pathname !== `/invoices/${id}`) {
+    history.pushState({ path: `/invoices/${id}` }, '', `/invoices/${id}`);
+  }
+  try {
+    const inv = await api.get(`/invoices/${seg(id)}`);
+    await openInvoicePreview(inv, opener);
+    focusInvoiceDetailHeading();
+    return true;
+  } catch (err) {
+    // Never leave an empty detail page: report the failure and return to the
+    // register, where the rows (and the retry affordance) still are.
+    announce(err.message);
+    closeInvoiceDetail();
+    return false;
+  }
+}
+
+/// Close the detail page and return to the register (`/invoices`). Used by the
+/// "Back to invoices" control and Escape; a delete or a settlement/write-off
+/// that removes the invoice from the active list reaches the same place through
+/// `refreshInvoices`.
+export function closeInvoiceDetail() {
+  const id = invoicePreview ? invoicePreview.id : null;
+  closeInvoicePreview();
+  showInvoiceListPage();
+  setActiveInvoiceDetail(null);
+  if (window.location.pathname !== '/invoices') {
+    history.replaceState({ path: '/invoices' }, '', '/invoices');
+  }
+  // Return focus to the row that opened the detail. It may have been re-rendered
+  // (a payment, a delivery) since it was clicked, so locate it by its stable
+  // invoice id rather than the stale node; fall back to the section tab.
+  const row = id
+    ? document.querySelector(`#invoice-table tbody tr[data-invoice-id="${id}"]`)
+    : null;
+  if (row && typeof row.focus === 'function') row.focus({ preventScroll: true });
+  else {
+    const tab = $('tab-invoices');
+    if (tab && typeof tab.focus === 'function') tab.focus({ preventScroll: true });
+  }
+}
+
+// Open a specific invoice's detail from another view — the Timesheets lock
+// links call this. Admin-tier like every invoice surface; the lock links only
+// render for users whose lock index saw the invoice.
 export async function focusInvoice(id) {
   try {
-    switchTab('tab-invoices');
     await refreshInvoices();
-    const inv = await api.get(`/invoices/${seg(id)}`);
-    await openInvoicePreview(inv, null);
+    await openInvoiceDetail(id);
   } catch (err) {
     announce(err.message);
   }
@@ -1992,7 +2142,7 @@ async function edSaveBody(preview = false) {
     if (ed.epoch !== epoch) return;
     edClose();
     await refreshInvoices();
-    if (preview && saved) await openInvoicePreview(saved, null);
+    if (preview && saved) await openInvoiceDetail(saved.id);
     if (saved && saved.status === 'paid' && !wasPaid) await offerAccountantCopy(saved);
   } catch (err) {
     if (ed.epoch === epoch) showFormError($('ed-error'), err);

@@ -275,3 +275,64 @@ test('the pinned phone action follows the section and delegates to it', async ()
   assert.equal(bar.hidden, true, 'a section with no pinned action hides the bar');
   dom.window.close();
 });
+
+// #624: selecting an invoice row opens the dedicated `/invoices/{id}` detail
+// sub-page (pushing the URL so Back returns to the register), and popstate back
+// to `/invoices` restores the register list.
+test('an invoice row opens the detail sub-page and Back returns to the register (#624)', async () => {
+  const stub = `
+api.get = async (path) => {
+  if (path === '/auth/status') return { initialised: true };
+  if (path === '/auth/me') return { id: 'a1', name: 'Admin', email: 'a@x.test', role: 'admin' };
+  if (path === '/auth/sso/providers') return { providers: [] };
+  if (path === '/invoices') return { invoices: [
+    { id: 'i1', number: 'INV-0001', status: 'issued', customer_id: 'c1', currency: 'EUR',
+      period_from: '2026-09-01', period_to: '2026-09-30', total_minor: 1000, payments: [] },
+  ] };
+  if (path === '/invoices/summary') return { draft: 0, issued: 1, overdue: 0, partly_paid: 0, paid: 0, written_off: 0, outstanding: {} };
+  if (path === '/invoices/i1') return { id: 'i1', number: 'INV-0001', status: 'issued', customer_id: 'c1', currency: 'EUR', period_from: '2026-09-01', period_to: '2026-09-30', total_minor: 1000, payments: [] };
+  if (path === '/invoices/i1/timeline') return { events: [] };
+  if (path === '/invoices/i1/receipts') return { receipts: [] };
+  if (path === '/customers') return { customers: [{ id: 'c1', name: 'TatuTime', currency: 'EUR', default_rate_minor: 0, active: true }] };
+  if (path === '/admin/config') return { config: [] };
+  return { entries: [], customers: [], projects: [], submissions: [], expenses: [],
+           claims: [], notifications: [], categories: [], item_types: [],
+           invoices: [], users: [], schedules: [], retainers: [], timer: null };
+};
+api.post = async () => ({});
+api.getBlob = async () => new Blob([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], { type: 'application/pdf' });
+renderPdfDocument = async () => () => {};
+`;
+  const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/invoices' });
+  dom.window.HTMLDialogElement.prototype.showModal = function showModal() { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close = function close() { this.open = false; };
+  dom.window.Element.prototype.scrollIntoView = () => { };
+  dom.window.URL.createObjectURL = () => 'blob:stub';
+  dom.window.URL.revokeObjectURL = () => { };
+  dom.window.eval(`${app}\n${stub}`);
+  await waitFor(() => dom.window.document.documentElement.dataset.booted === 'ready', {
+    message: 'the admin app to boot at /invoices',
+  });
+  const { window, document } = dom.window;
+
+  await waitFor(() => document.querySelectorAll('#invoice-table tbody tr').length === 1, {
+    message: 'the invoice register to render its row',
+  });
+  const row = document.querySelector('#invoice-table tbody tr');
+  row.dispatchEvent(new window.Event('click', { bubbles: true }));
+  assert.equal(window.location.pathname, '/invoices/i1',
+    'opening a row navigates to /invoices/<id>');
+  await waitFor(() => document.getElementById('invoice-preview').hidden === false, {
+    message: 'the detail page to open',
+  });
+  assert.equal(document.getElementById('invoice-detail-page').hidden, false, 'the detail page shows');
+  assert.equal(document.getElementById('invoice-list-page').hidden, true, 'the register list hides');
+
+  // Back (popstate) returns to the register list.
+  window.history.pushState({ path: '/invoices' }, '', '/invoices');
+  window.dispatchEvent(new window.PopStateEvent('popstate'));
+  assert.equal(document.getElementById('invoice-detail-page').hidden, true, 'Back hides the detail page');
+  assert.equal(document.getElementById('invoice-list-page').hidden, false, 'Back shows the register list');
+  assert.equal(window.location.pathname, '/invoices', 'Back keeps the /invoices URL');
+  dom.window.close();
+});

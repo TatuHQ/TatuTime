@@ -125,6 +125,26 @@ const showAllInvoices = async () => {
   await settle('the invoice table to reload for the All tab');
 };
 
+// #624: the register row's lifecycle actions moved onto the dedicated detail
+// page. These helpers open the detail for an invoice number and read the
+// relocated action buttons there.
+const detailBtns = () => [...window.document.querySelectorAll('#ip-row-actions button')]
+  .map((b) => b.textContent);
+
+async function openDetailFor(number) {
+  const row = [...window.document.querySelectorAll('#invoice-table tbody tr')]
+    .find((r) => r.textContent.includes(number));
+  row.dispatchEvent(new window.Event('click', { bubbles: true }));
+  // Wait for the *invoice* to render, not just the shell: the heading names the
+  // invoice, so a stale detail page (a previous invoice's actions still in the
+  // DOM) never satisfies this.
+  await waitFor(() => !byId('invoice-detail-page').hidden
+    && byId('ip-title').textContent === `Invoice ${number}`, {
+    message: `the detail page to render ${number}`,
+  });
+}
+
+
 // ---- FIRST-RUN WIZARD (#111): auto-open on zero customers ----
 const wzDlg = window.document.getElementById('wizard-dialog');
 const wzOpen = () => wzDlg.open === true || wzDlg.hasAttribute('open');
@@ -1098,13 +1118,13 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   // issued over fetch, not through the UI).
   window.document.getElementById('tab-invoices').dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => [...window.document.querySelectorAll('#invoice-table tbody button')]
-    .some((b) => b.textContent === 'Preview' && b.closest('tr').textContent.includes(custInv.number)), {
-    message: 'the issued invoice row to offer Preview',
+    .some((b) => b.textContent === 'Open' && b.closest('tr').textContent.includes(custInv.number)), {
+    message: 'the issued invoice row to offer Open',
   });
-  const pvBtn = [...window.document.querySelectorAll('#invoice-table tbody button')]
-    .find((b) => b.textContent === 'Preview' && b.closest('tr').textContent.includes(custInv.number));
-  check('invoice rows offer a Preview action (#133)', !!pvBtn);
-  pvBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
+  check('invoice rows offer an Open action (#624)',
+    [...window.document.querySelectorAll('#invoice-table tbody button')]
+      .some((b) => b.textContent === 'Open' && b.closest('tr').textContent.includes(custInv.number)));
+  await openDetailFor(custInv.number);
   // #349: the preview region frames the rendered PDF -- fetched from
   // /invoices/{id}/pdf/preview and framed from a client-side blob: URL (the
   // global X-Frame-Options DENY is why the API path is not framed directly).
@@ -1125,9 +1145,9 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
     !!frame && String(byId('ip-open-pdf').getAttribute('href')).startsWith('blob:')
     && byId('ip-pdf').children.length === 2
     && byId('ip-pdf-state').hidden === true);
-  check('the panel keeps its heading and accessible name (#349)',
-    panel.getAttribute('aria-label') === 'Invoice document preview'
-    && panel.querySelector('.ip-title').textContent === 'Invoice document');
+  check('the panel heading names the invoice via its accessible name (#349/#624)',
+    panel.getAttribute('aria-labelledby') === 'ip-title'
+    && panel.querySelector('.ip-title').textContent === `Invoice ${custInv.number}`);
   // #354 adds the invoice's frozen subject as a plain-text subtitle; the old
   // letter HTML preview is still gone. Assert the exact frozen text (never
   // injected markup) rather than only the element's presence.
@@ -1191,12 +1211,10 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   })).json();
   window.document.getElementById('tab-invoices').dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => [...window.document.querySelectorAll('#invoice-table tbody button')]
-    .some((b) => b.textContent === 'Preview' && b.closest('tr').textContent.includes(draft.number)), {
-    message: 'the draft invoice row to offer Preview',
+    .some((b) => b.textContent === 'Open' && b.closest('tr').textContent.includes(draft.number)), {
+    message: 'the draft invoice row to offer Open',
   });
-  const dBtn = [...window.document.querySelectorAll('#invoice-table tbody button')]
-    .find((b) => b.textContent === 'Preview' && b.closest('tr').textContent.includes(draft.number));
-  dBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
+  await openDetailFor(draft.number);
   await waitFor(() => byId('ip-download').hidden === true
     && byId('ip-frame') !== null, {
     message: 'the draft preview to render the live PDF and hide the archived-PDF download',
@@ -1534,9 +1552,10 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   // Re-edit the draft through the Edit action and save unchanged.
   window.document.getElementById('tab-invoices').dispatchEvent(new window.Event('click', { bubbles: true }));
   await settle('the invoice table to reload for the draft Edit action');
-  const editBtn = [...window.document.querySelectorAll('#invoice-table tbody button')]
-    .find((b) => b.textContent === 'Edit' && b.closest('tr').textContent.includes(manual.number));
-  check('draft rows offer Edit (#143)', !!editBtn);
+  await openDetailFor(manual.number);
+  const editBtn = [...window.document.querySelectorAll('#ip-row-actions button')]
+    .find((b) => b.textContent === 'Edit');
+  check('draft detail offers Edit (#143)', !!editBtn);
   editBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => byId('ed-lines').querySelectorAll('tbody tr').length === 2, {
     message: 'the editor to reopen with the stored manual lines',
@@ -1913,12 +1932,14 @@ check('invoice email endpoint sends to the billing address', emailRes.status ===
 window.document.getElementById('tab-customers').dispatchEvent(new window.Event('click', { bubbles: true }));
 await settle('the customer register to re-pull the saved billing contact');
 window.document.getElementById('tab-invoices').dispatchEvent(new window.Event('click', { bubbles: true }));
-// Tab is shown -> refreshInvoices() re-pulls; wait for the issued-state Email
-// action instead of racing the refresh (#265).
-await waitFor(() => [...window.document.querySelectorAll('#invoice-table tbody button')].some((b) => b.textContent === 'Email'), {
-  message: 'the invoice table to re-pull and offer the Email action',
+// Tab is shown -> refreshInvoices() re-pulls; wait for the issued row, then
+// open its detail page and read the relocated Email action there (#265).
+await waitFor(() => [...window.document.querySelectorAll('#invoice-table tbody tr')]
+  .some((r) => r.textContent.includes(custInv.number)), {
+  message: 'the invoice table to re-pull the issued row',
 });
-const emailBtn = [...window.document.querySelectorAll('#invoice-table tbody button')].find((b) => b.textContent === 'Email');
+await openDetailFor(custInv.number);
+const emailBtn = [...window.document.querySelectorAll('#ip-row-actions button')].find((b) => b.textContent === 'Email');
 check('issued invoice renders an Email button', !!emailBtn);
 if (emailBtn) {
   const liveBefore = byId('live-region').textContent;
@@ -1949,17 +1970,15 @@ if (emailBtn) {
   // show them in the history, each with a working View message button.
   window.document.getElementById('tab-invoices').dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => [...window.document.querySelectorAll('#invoice-table tbody button')]
-    .some((b) => b.textContent === 'Preview' && b.closest('tr').textContent.includes(custInv.number)), {
-    message: 'the issued invoice row to offer Preview again',
+    .some((b) => b.textContent === 'Open' && b.closest('tr').textContent.includes(custInv.number)), {
+    message: 'the issued invoice row to offer Open again',
   });
   // The tab click's refresh is still in flight when the row appears. Opening
   // the preview before it settles lets both renders run: the second clears the
   // history while the first appends, duplicating the list and breaking the
   // idempotency count below. Drain the refresh first (#265).
   await settle('the invoice register to finish refreshing before the preview opens');
-  [...window.document.querySelectorAll('#invoice-table tbody button')]
-    .find((b) => b.textContent === 'Preview' && b.closest('tr').textContent.includes(custInv.number))
-    .dispatchEvent(new window.Event('click', { bubbles: true }));
+  await openDetailFor(custInv.number);
   await waitFor(() => /Sent invoice to/.test(byId('ip-timeline').textContent), {
     message: 'the emailed invoice history to show its email_sent entry',
   });
@@ -2032,9 +2051,9 @@ if (emailBtn) {
 }
 
 // ---- PDF DOWNLOAD (#113): GUI button fetches the blob and saves it ----
-const pdfBtn = [...window.document.querySelectorAll('#invoice-table tbody button')].find((b) => b.textContent === 'PDF');
-check('issued invoice renders a PDF download button', !!pdfBtn);
-if (pdfBtn) {
+const pdfBtn = window.document.getElementById('ip-download');
+check('issued invoice renders a PDF download button', !!pdfBtn && pdfBtn.hidden === false);
+if (pdfBtn && pdfBtn.hidden === false) {
   // Capture the transient <a download> instead of letting jsdom navigate:
   // the app's contract is "blob fetch (cookie intact) -> object URL -> a.click".
   let savedName = null;
@@ -2053,7 +2072,7 @@ if (pdfBtn) {
   check('PDF download announces success', /Invoice PDF downloaded/i.test(window.document.getElementById('live-region').textContent));
 
   // ---- EMAIL COPY (#112): the GUI prompts for a recipient, then audited ----
-  const copyBtn = [...window.document.querySelectorAll('#invoice-table tbody button')].find((b) => b.textContent === 'Email copy');
+  const copyBtn = [...window.document.querySelectorAll('#ip-row-actions button')].find((b) => b.textContent === 'Email copy');
   check('issued invoice renders an Email copy button', !!copyBtn);
   if (copyBtn) {
     copyBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
@@ -2082,8 +2101,8 @@ check('invoice rows no longer render a Sync button (#129)', !rowBtns().includes(
 check('invoice rows offer no checkout/provider affordance', !rowBtns().some((t) => /pay now|checkout|card|stripe/i.test(t)));
 {
   // The GUI drives the whole settlement: amount prompt, then reference prompt.
-  const payBtn = [...window.document.querySelectorAll('#invoice-table tbody button')].find((b) => b.textContent === 'Record payment');
-  check('issued invoice renders a Record payment action', !!payBtn);
+  const payBtn = window.document.getElementById('ip-record-payment');
+  check('issued invoice renders a Record payment action', !!payBtn && payBtn.hidden === false);
   payBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => /Amount to record/.test(byId('dlg-message').textContent), { message: 'the amount prompt to open' });
   window.document.getElementById('dlg-input').value = '95.00';
@@ -2107,12 +2126,13 @@ check('invoice rows offer no checkout/provider affordance', !rowBtns().some((t) 
   const stRes = await fetch(BASE + '/api/sync/accounting', { headers: { Cookie: SESSION_COOKIE } });
   const stJson = await stRes.json();
   check('accounting status endpoint responds', stRes.status === 200 && Array.isArray(stJson.records));
-  window.document.getElementById('tab-invoices').dispatchEvent(new window.Event('click', { bubbles: true }));
-  await waitFor(() => rowBtns().includes('PDF') && rowBtns().includes('Email copy'), {
-    message: 'the paid row to re-render with its PDF and Email copy actions',
+  // #624: the payment re-rendered the open detail page in place; the Paid status
+  // chip is the discriminator (Record payment / Write off leave the page).
+  await waitFor(() => byId('ip-status').textContent.includes('Paid'), {
+    message: 'the paid detail page to re-render with its Paid status',
   });
-  check('paid row still offers PDF + Email copy after the trim (#129)',
-    rowBtns().includes('PDF') && rowBtns().includes('Email copy'));
+  check('paid detail shows the Paid status after the trim (#129/#624)',
+    byId('ip-status').textContent.includes('Paid'));
 
   // ---- SSO (#32): provider discovery endpoint (login screen advertises them) ----
   const ssoRes = await fetch(BASE + '/api/auth/sso/providers');
@@ -2629,10 +2649,10 @@ const balCells = [...window.document.querySelectorAll('#invoice-table tbody tr')
   .filter((r) => r.textContent.includes(inv114.number))
   .map((r) => r.children[4].textContent.trim());
 check('open invoice shows the outstanding Balance', balCells.length === 1 && balCells[0].includes('380.00'), `cells=${balCells}`);
-const recBtn = [...window.document.querySelectorAll('#invoice-table tbody button')].find((b) => b.textContent === 'Record payment'
-  && b.closest('tr').textContent.includes(inv114.number));
-check('issued invoice renders Record payment (replacing Mark paid)', !!recBtn);
-if (recBtn) {
+await openDetailFor(inv114.number);
+const recBtn = window.document.getElementById('ip-record-payment');
+check('issued invoice renders Record payment (replacing Mark paid)', !!recBtn && recBtn.hidden === false);
+if (recBtn && recBtn.hidden === false) {
   recBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => /^\d+\.\d\d$/.test(byId('dlg-input').value), {
     message: 'the record-payment dialog to prefill the outstanding balance',
@@ -2651,8 +2671,7 @@ if (recBtn) {
   check('partial payment recorded as partly_paid with a ledger line', after.status === 'partly_paid' && after.payments.length === 1 && after.payments[0].amount_minor === 1000);
   check('record payment announces remaining balance', /still outstanding/i.test(window.document.getElementById('live-region').textContent));
   // Write off the rest.
-  const woBtn = [...window.document.querySelectorAll('#invoice-table tbody button')].find((b) => b.textContent === 'Write off'
-    && b.closest('tr').textContent.includes(inv114.number));
+  const woBtn = [...window.document.querySelectorAll('#ip-row-actions button')].find((b) => b.textContent === 'Write off');
   check('partly_paid invoice offers Write off', !!woBtn);
   if (woBtn) {
     woBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
@@ -2862,9 +2881,15 @@ if (recBtn) {
   const openHas = !!openRow;
   check('a saved draft is Open: the default Open filter lists it (#135)',
     openHas && /draft/i.test(openRow.textContent));
-  check('the Open list offers the draft actions, never Record payment (#135)',
-    openHas && /Edit/.test(openRow.textContent) && /Issue/.test(openRow.textContent)
-    && /Delete/.test(openRow.textContent) && !/Record payment/.test(openRow.textContent));
+  // #624: the draft's actions live on the detail page, not the register row.
+  await openDetailFor(wfInv.number);
+  check('the draft detail offers the draft actions, never Record payment (#135/#624)',
+    detailBtns().includes('Edit') && detailBtns().includes('Issue')
+    && detailBtns().includes('Delete') && !detailBtns().includes('Record payment'));
+  byId('ip-close').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await waitFor(() => byId('invoice-detail-page').hidden === true, {
+    message: 'the draft detail to close back to the list',
+  });
   wfAll.dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => [...window.document.querySelectorAll('#invoice-table tbody tr')].some((r) => r.textContent.includes(wfInv.number)), {
     message: 'the All tab to list the searched draft',
