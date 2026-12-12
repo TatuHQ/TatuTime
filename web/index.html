@@ -945,16 +945,17 @@
                       document then carry them. Nothing here blocks payment: settle offline and record it below.</p>
                     <div id="ip-getpaid-history"></div>
                     <div class="buttons"><button type="button" id="ip-record-payment" class="p-button--positive"
-                        hidden>Record payment</button></div>
+                        data-icon="credit-card" hidden>Record payment</button></div>
                   </section>
                   <!-- #624: the preview controls sit with the other actions on the
                  right; the document itself stays in the left column. -->
                   <div class="buttons" id="ip-preview-actions"></div>
                   <div class="buttons" id="ip-row-actions"></div>
                   <div class="buttons" id="ip-actions">
-                    <button data-positive="1" type="button" id="ip-download" class="primary">Download PDF</button>
-                    <button type="button" id="ip-send" class="secondary">Send email</button>
-                    <button type="button" id="ip-mark-sent" class="secondary">Mark as sent</button>
+                    <button data-positive="1" type="button" id="ip-download" class="primary"
+                      data-icon="file">Download PDF</button>
+                    <button type="button" id="ip-send" class="secondary" data-icon="contact">Send email</button>
+                    <button type="button" id="ip-mark-sent" class="secondary" data-icon="success">Mark as sent</button>
                   </div>
                 </aside>
               </div>
