@@ -1143,7 +1143,7 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   const frame = window.document.getElementById('ip-frame');
   check('the preview region frames only the rendered PDF, from a blob: URL (#349)',
     !!frame && String(byId('ip-open-pdf').getAttribute('href')).startsWith('blob:')
-    && byId('ip-pdf').children.length === 2
+    && byId('ip-pdf').children.length === 1 && byId('ip-preview-actions').children.length === 2
     && byId('ip-pdf-state').hidden === true);
   check('the panel heading names the invoice via its accessible name (#349/#624)',
     panel.getAttribute('aria-labelledby') === 'ip-title'
