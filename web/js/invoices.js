@@ -1261,14 +1261,16 @@ function isPdfBody(blob, bytes) {
 async function renderPreviewPdf(inv) {
   const host = $('ip-pdf');
   const pdfState = $('ip-pdf-state');
+  const previewActions = $('ip-preview-actions');
   const seq = ++previewRenderSeq;
   host.textContent = '';
+  previewActions.textContent = '';
   releasePreviewPdfUrl();
   pdfState.hidden = false;
   pdfState.textContent = 'Loading invoice PDF…';
   const id = inv.id;
   const retry = el('button', { type: 'button', cls: 'p-button', text: 'Retry preview', on: { click: () => renderPreviewPdf(inv) } });
-  host.appendChild(retry);
+  previewActions.appendChild(retry);
   try {
     const blob = await pdfDeadline(api.getBlob(`/invoices/${seg(id)}/pdf/preview`), 15000, 'The PDF request timed out. Retry preview.');
     if (!previewRenderCurrent(seq, id)) return; // superseded by a newer selection
@@ -1292,9 +1294,10 @@ async function renderPreviewPdf(inv) {
       return;
     }
     previewPdfUrl = url;
-    const fallback = el('a', { text: 'Open PDF', attrs: { href: url, target: '_blank', rel: 'noopener', id: 'ip-open-pdf' } });
+    const fallback = el('a', { cls: 'p-button', text: 'Open PDF', attrs: { href: url, target: '_blank', rel: 'noopener', id: 'ip-open-pdf' } });
     const viewer = el('div', { cls: 'pdf-viewer', attrs: { id: 'ip-frame', role: 'region', 'aria-label': `Invoice ${inv.number} PDF preview`, title: `Invoice ${inv.number} PDF preview` } });
-    host.replaceChildren(viewer, el('div', { cls: 'pdf-actions' }, [fallback, retry]));
+    previewActions.insertBefore(fallback, retry);
+    host.replaceChildren(viewer);
     const dispose = await renderPdfDocument(viewer, bytes, () => previewRenderCurrent(seq, id));
     if (!previewRenderCurrent(seq, id)) { dispose(); return; }
     releasePdfDocument = dispose;
@@ -1646,6 +1649,7 @@ export function closeInvoicePreview() {
   previewTimeline = [];
   releasePreviewPdfUrl();
   $('ip-pdf').textContent = '';
+  $('ip-preview-actions').textContent = '';
   $('ip-pdf-state').hidden = true;
   $('ip-pdf-state').textContent = '';
   $('ip-title').textContent = 'Invoice document';

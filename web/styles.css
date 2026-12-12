@@ -2266,6 +2266,32 @@ dialog.p-modal::backdrop {
    overflow-wrap: anywhere;
 }
 
+/* #624 layout: the document on the left, the facts and actions on the right;
+   a single column on narrow screens. The history stays full-width below. */
+.ip-body {
+   display: grid;
+   grid-template-columns: minmax(0, 1.7fr) minmax(320px, 0.9fr);
+   gap: 1.5rem;
+   align-items: start;
+}
+
+.ip-preview-col {
+   min-width: 0;
+}
+
+.ip-side-col {
+   display: flex;
+   flex-direction: column;
+   gap: .75rem;
+   min-width: 0;
+}
+
+@media (max-width: 960px) {
+   .ip-body {
+      grid-template-columns: minmax(0, 1fr);
+   }
+}
+
 #ip-document-note {
    margin: .2rem 0 .5rem;
 }

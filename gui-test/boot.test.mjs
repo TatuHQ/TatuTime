@@ -987,8 +987,10 @@ api.get = async (path) => {
   assert.ok(frame, 'the rendered PDF is framed');
   assert.equal(document.getElementById('ip-open-pdf').getAttribute('href'), 'blob:test-1', 'the PDF has an independent fallback');
   assert.equal(frame.textContent, 'Rendered invoice');
-  assert.equal(document.getElementById('ip-pdf').children.length, 2,
-    'the preview region holds the renderer and fallback actions');
+  assert.equal(document.getElementById('ip-pdf').children.length, 1,
+    'the preview region holds only the renderer');
+  assert.equal(document.getElementById('ip-preview-actions').children.length, 2,
+    'Open PDF and Retry preview sit in the action column');
   assert.equal(document.getElementById('ip-pdf-state').hidden, true, 'no state line while the PDF shows');
   assert.equal(document.getElementById('ip-download').hidden, false,
     'an issued invoice can still download its archived PDF (#113)');
@@ -1026,6 +1028,8 @@ api.get = async (path) => {
   context.closeInvoicePreview();
   assert.equal(document.getElementById('invoice-preview').hidden, true);
   assert.equal(document.getElementById('ip-pdf').children.length, 0, 'the frame is released on close');
+  assert.equal(document.getElementById('ip-preview-actions').children.length, 0,
+    'the preview actions are released on close');
   assert.equal(document.querySelectorAll('#ip-timeline li').length, 0);
   dom.window.close();
 });
@@ -1155,7 +1159,7 @@ api.get = async () => ({ events: [] });
   dom.window.URL.createObjectURL = () => 'blob:never';
   await context.openInvoicePreview({ id: 'x1', number: 'INV-9', status: 'draft' }, null);
   assert.equal(document.getElementById('ip-frame'), null, 'a non-PDF body is never rendered');
-  assert.equal(document.querySelector('#ip-pdf button').textContent, 'Retry preview');
+  assert.equal(document.querySelector('#ip-preview-actions button').textContent, 'Retry preview');
   assert.equal(document.getElementById('ip-pdf-state').hidden, false);
   assert.match(document.getElementById('ip-pdf-state').textContent, /did not return a PDF/);
   assert.equal(document.getElementById('ip-download').hidden, true, 'a draft has no archived PDF to download');
@@ -1285,7 +1289,7 @@ api.get = async () => { const e = new Error('GET /api/invoices/x/timeline failed
 `);
   await context.openInvoicePreview({ id: 'x1', number: 'INV-9', status: 'issued' }, null);
   assert.equal(document.getElementById('ip-frame'), null);
-  assert.equal(document.querySelector('#ip-pdf button').textContent, 'Retry preview');
+  assert.equal(document.querySelector('#ip-preview-actions button').textContent, 'Retry preview');
   assert.match(document.getElementById('ip-pdf-state').textContent, /Preview unavailable/);
   assert.match(document.getElementById('ip-pdf-state').textContent, /HTTP 403/);
   assert.match(document.getElementById('ip-timeline-state').textContent, /History unavailable/);
@@ -1356,7 +1360,7 @@ api.get = async () => ({events:[]});
   await pending;
   assert.match(document.getElementById('ip-pdf-state').textContent, /request timed out/);
   assert.equal(document.getElementById('ip-pdf-state').hidden, false);
-  assert.equal(document.querySelector('#ip-pdf button').textContent, 'Retry preview');
+  assert.equal(document.querySelector('#ip-preview-actions button').textContent, 'Retry preview');
   dom.window.close();
 });
 
