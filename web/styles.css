@@ -2287,11 +2287,22 @@ dialog.p-modal::backdrop {
 }
 
 /* #624: one button system in the action column. Every control is the same
-   width and height in a two-column grid; the register's text-link/danger
-   actions take the same outlined shape here. */
+   width and height; the groups sit in a two-column grid (Document / Delivery),
+   the destructive pair anchors a full row at the bottom, and the register's
+   text-link/danger actions take the same outlined shape here. */
+.ip-side-col .ip-group-title {
+   margin: .6rem 0 0;
+   font-size: .72rem;
+   font-weight: 600;
+   letter-spacing: .05em;
+   text-transform: uppercase;
+   color: var(--muted);
+}
+
 .ip-side-col #ip-preview-actions,
-.ip-side-col #ip-row-actions,
-.ip-side-col #ip-actions {
+.ip-side-col #ip-document-actions,
+.ip-side-col #ip-actions,
+.ip-side-col #ip-row-actions {
    display: grid;
    grid-template-columns: repeat(2, minmax(0, 1fr));
    gap: .5rem;
@@ -2299,8 +2310,9 @@ dialog.p-modal::backdrop {
 }
 
 .ip-side-col #ip-preview-actions > *,
-.ip-side-col #ip-row-actions > *,
-.ip-side-col #ip-actions > * {
+.ip-side-col #ip-document-actions > *,
+.ip-side-col #ip-actions > *,
+.ip-side-col #ip-row-actions > * {
    width: 100%;
    margin: 0;
    min-height: 2.25rem;
@@ -2312,25 +2324,29 @@ dialog.p-modal::backdrop {
    box-sizing: border-box;
 }
 
-.ip-side-col button.link,
+/* A single button (Download PDF) fills the whole row of its group. */
+.ip-side-col #ip-document-actions {
+   grid-template-columns: minmax(0, 1fr);
+}
+
 .ip-side-col button.danger {
    background: var(--surface);
-   border: 1.5px solid var(--line);
-   color: var(--fg);
+   border: 1.5px solid var(--danger);
+   color: var(--danger);
    padding: .35rem .5rem;
    border-radius: 0;
    font-weight: 400;
    text-decoration: none;
 }
 
-.ip-side-col button.link:hover,
 .ip-side-col button.danger:hover {
    background: var(--row-alt);
 }
 
-.ip-side-col button.danger {
-   color: var(--danger);
-   border-color: var(--danger);
+/* The destructive pair sits alone at the bottom of Manage, never in a shared
+   row with a routine action. */
+.ip-side-col #ip-row-actions button.danger {
+   grid-column: 1 / -1;
 }
 
 .ip-side-col #ip-getpaid .buttons {
@@ -2345,8 +2361,9 @@ dialog.p-modal::backdrop {
 
 @media (max-width: 600px) {
    .ip-side-col #ip-preview-actions,
-   .ip-side-col #ip-row-actions,
-   .ip-side-col #ip-actions {
+   .ip-side-col #ip-document-actions,
+   .ip-side-col #ip-actions,
+   .ip-side-col #ip-row-actions {
       grid-template-columns: minmax(0, 1fr);
    }
 }

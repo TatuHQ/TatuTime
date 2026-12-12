@@ -1948,29 +1948,11 @@ await waitFor(() => [...window.document.querySelectorAll('#invoice-table tbody t
   message: 'the invoice table to re-pull the issued row',
 });
 await openDetailFor(custInv.number);
-const emailBtn = [...window.document.querySelectorAll('#ip-row-actions button')].find((b) => b.textContent === 'Email');
-check('issued invoice renders an Email button', !!emailBtn);
-if (emailBtn) {
-  const liveBefore = byId('live-region').textContent;
-  emailBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
-  await waitFor(() => dialogOpen(byId('send-email-dialog')), {
-    message: 'the Email action to open the recipient dialog',
-  });
-  const recipients = [...byId('send-email-recipients').querySelectorAll('input[type="checkbox"]')];
-  check('the Email action opens the recipient dialog with the billing address checked (#139)',
-    recipients.length === 1
-    && recipients[0].value === 'billing@tatutime.test'
-    && recipients[0].checked === true);
-  check('opening the recipient dialog sends nothing (#139)',
-    byId('live-region').textContent === liveBefore);
-  byId('send-email-close').dispatchEvent(new window.Event('click', { bubbles: true }));
-  await waitFor(() => !dialogOpen(byId('send-email-dialog')), {
-    message: 'Cancel to dismiss the recipient dialog',
-  });
-  check('Cancel dismisses the recipient dialog without sending (#139)',
-    !dialogOpen(byId('send-email-dialog'))
-    && byId('live-region').textContent === liveBefore);
-}
+// #624: the duplicate "Email" row action is gone — delivery is the single
+// "Send email" primary on the detail page (its flow is exercised below).
+check('the detail page has no duplicate Email row action',
+  ![...window.document.querySelectorAll('#ip-row-actions button')].some((b) => b.textContent === 'Email'));
+check('the detail page renders the Send email primary', !byId('ip-send').hidden);
 
 
 // ---- INVOICE DETAIL (#349): the retained delivery record + idempotency ----

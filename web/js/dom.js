@@ -88,9 +88,10 @@ export function decorateUbuntuButton(button) {
   if (button.querySelector('[class*="p-icon--"]')) return;
   const icon = button.dataset.icon;
   if (icon) {
-    const graphic = ubuntuIcon(icon);
-    if (positive) graphic.classList.add('is-dark');
-    button.prepend(graphic);
+    // The app's positive fill is the light `--brand`, whose ink is dark, so a
+    // positive button's icon stays the dark glyph — the Vanilla `is-dark`
+    // (white) variant would be ~2.25:1 against it.
+    button.prepend(ubuntuIcon(icon));
   }
 }
 
@@ -98,7 +99,7 @@ export function decorateUbuntuButton(button) {
 // `{ value, text, selected }`. Selection happens by property, as before.
 // One action-cell button builder for every table row (#189: previously a
 // byte-identical local const existed twice, and five renderers re-inlined it).
-export function rowAction(cls, text, fn, title, icon) {
+export function rowAction(cls, text, fn, title, icon, positive = false) {
   return el('button', {
     cls,
     type: 'button',
@@ -106,7 +107,7 @@ export function rowAction(cls, text, fn, title, icon) {
     // #232 phase 2b: the icon is stated at the creation site instead of being
     // derived from the label by `decorateUbuntuButton`, so the decorator's
     // label heuristic is redundant (deleted in phase 2e).
-    data: icon ? { icon } : undefined,
+    data: { ...(icon ? { icon } : {}), ...(positive ? { positive: '1' } : {}) },
     attrs: title ? { title } : {},
     on: { click: fn },
   });

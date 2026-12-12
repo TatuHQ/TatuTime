@@ -1122,44 +1122,33 @@ function detailActions(inv) {
   const balance = invBalance(inv);
   const open = isOpenInvoice(inv);
   const superseded = Boolean(inv.superseded_by);
-  const edit = () => rowAction('link', 'Edit',
+  const edit = () => rowAction('', 'Edit',
     () => api.get(`/invoices/${seg(inv.id)}`).then(edOpen, (e) => announce(e.message)),
     'Edit, or create a correction revision of, this invoice', 'edit');
   const remove = () => rowAction('danger', 'Delete', () => removeInvoice(inv.id),
     'Delete this invoice, its archived PDF and any recorded payments', 'delete');
+  const emailCopy = () => rowAction('', 'Email copy', () => emailInvoiceCopy(inv),
+    'Send a PDF copy to the accountant (address from Settings)', 'copy');
+  const writeOff = () => rowAction('danger', 'Write off', () => writeOffInvoice(inv, balance),
+    'Forgive the remaining balance (final; excluded from outstanding)', 'ignored');
   if (superseded) {
     // History only: the active correction revision owns the live actions,
     // but every invoice can still be deleted outright.
     return [remove()];
   }
   if (inv.status === 'draft') {
+    // A draft has no delivery yet: Issue is the forward (primary) action.
     return [
+      rowAction('', 'Issue', () => issueInvoice(inv), 'Issue invoice', 'play', true),
       edit(),
-      rowAction('link', 'Issue', () => issueInvoice(inv), 'Issue invoice', 'credit-card'),
-      rowAction('danger', 'Delete', () => removeInvoice(inv.id), 'Delete invoice', 'delete'),
+      remove(),
     ];
   }
   if (open) {
-    return [
-      edit(),
-      rowAction('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
-        'Choose recipients and send this invoice (PDF attached)', 'contact'),
-      rowAction('link', 'Email copy', () => emailInvoiceCopy(inv),
-        'Send a PDF copy to the accountant (address from Settings)', 'email'),
-      rowAction('danger', 'Write off', () => writeOffInvoice(inv, balance),
-        'Forgive the remaining balance (final; excluded from outstanding)', 'ignored'),
-      remove(),
-    ];
+    return [edit(), emailCopy(), writeOff(), remove()];
   }
   if (inv.status === 'paid') {
-    return [
-      edit(),
-      rowAction('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
-        'Choose recipients and send this invoice (PDF attached)', 'contact'),
-      rowAction('link', 'Email copy', () => emailInvoiceCopy(inv),
-        'Send a PDF copy to the accountant (address from Settings)', 'email'),
-      remove(),
-    ];
+    return [edit(), emailCopy(), remove()];
   }
   // Written off: the corrected document can still be revised and resent.
   return [edit(), remove()];
@@ -1269,7 +1258,7 @@ async function renderPreviewPdf(inv) {
   pdfState.hidden = false;
   pdfState.textContent = 'Loading invoice PDF…';
   const id = inv.id;
-  const retry = el('button', { type: 'button', cls: 'p-button', text: 'Retry preview', on: { click: () => renderPreviewPdf(inv) } });
+  const retry = el('button', { type: 'button', cls: 'p-button', text: 'Retry preview', data: { icon: 'history' }, on: { click: () => renderPreviewPdf(inv) } });
   previewActions.appendChild(retry);
   try {
     const blob = await pdfDeadline(api.getBlob(`/invoices/${seg(id)}/pdf/preview`), 15000, 'The PDF request timed out. Retry preview.');
@@ -1295,6 +1284,7 @@ async function renderPreviewPdf(inv) {
     }
     previewPdfUrl = url;
     const fallback = el('a', { cls: 'p-button', text: 'Open PDF', attrs: { href: url, target: '_blank', rel: 'noopener', id: 'ip-open-pdf' } });
+    fallback.prepend(el('i', { cls: 'p-icon--show', attrs: { 'aria-hidden': 'true' } }));
     const viewer = el('div', { cls: 'pdf-viewer', attrs: { id: 'ip-frame', role: 'region', 'aria-label': `Invoice ${inv.number} PDF preview`, title: `Invoice ${inv.number} PDF preview` } });
     previewActions.insertBefore(fallback, retry);
     host.replaceChildren(viewer);
@@ -1487,8 +1477,8 @@ export async function openInvoicePreview(inv, opener) {
     ? `${inv.currency} ${formatMoney(invBalance(inv))}` : '\u2014');
   // A superseded original is history: only its PDF is offered here. The active
   // correction revision owns delivery and payment.
-  $('ip-send').hidden = superseded;
-  $('ip-mark-sent').hidden = superseded;
+  $('ip-send').hidden = superseded || draft;
+  $('ip-mark-sent').hidden = superseded || draft;
   // `subject` is snapshotted at issue, so an issued invoice shows exactly what
   // was billed while a draft (which has no frozen subject yet) says it still
   // follows the live settings. Both are plain text and never editable here —
