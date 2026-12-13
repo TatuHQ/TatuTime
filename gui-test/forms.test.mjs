@@ -291,17 +291,22 @@ test('decoration is attribute-only and every rendered button states what it need
     // one of these counts drop and fails the guard. (The HTML comment that
     // mentions `data-icon="plus"` is a comment node, not a button.)
     const icons = [...document.querySelectorAll('button[data-icon]')];
-    assert.equal(icons.length, 22, 'every icon-bearing shell button states data-icon');
+    assert.equal(icons.length, 26, 'every icon-bearing shell button states data-icon');
     const vocab = {};
     for (const b of icons) vocab[b.dataset.icon] = (vocab[b.dataset.icon] || 0) + 1;
-    // The newest plus is Settings → Expense categories' heading action.
-    assert.deepEqual(vocab, { plus: 15, copy: 2, play: 2, stop: 1, history: 1, file: 1 }, 'the shell icon vocabulary is pinned');
-    // 43: the previous 42 plus the account Reminders dialog's Save.
+    // The newest plus is Settings → Expense categories' heading action; #624
+    // gives the invoice detail's Record payment / Download PDF / Send email /
+    // Mark as sent the icons their row actions already carry.
+    assert.deepEqual(vocab, {
+        plus: 15, copy: 2, play: 2, stop: 1, history: 1, file: 2, email: 1, 'credit-card': 1, success: 1,
+    }, 'the shell icon vocabulary is pinned');
+    // 44: the previous 43 plus the invoice detail's Send email primary
+    // (Record payment gained data-positive, Download PDF was demoted).
     // The count is pinned so a new positive action updates this guard on
     // purpose: `+ Manual Invoice` is the secondary action and deliberately
     // carries no data-positive, and each dialog's `Cancel`/`Close` is a plain
     // secondary button, so neither adds to it.
-    assert.equal(document.querySelectorAll('button[data-positive]').length, 43,
+    assert.equal(document.querySelectorAll('button[data-positive]').length, 44,
         'every positive shell button states data-positive');
 
     // The deleted label-mutation leaves no trace: no rendered label keeps a "+".

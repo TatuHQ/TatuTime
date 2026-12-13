@@ -15,6 +15,7 @@ or **walks a collection**. Use `store_blocking(...).await?`:
 | --- | --- | --- |
 | `put_`, `delete_`, `update_`, `create_`, `ensure_`, `mark_`, `commit_`, `remove_`, `rename_`, `reset_`, `write_` | **No** | take the writer lock |
 | `list_`, `merged_`, `has_` | **No** | O(collection) or O(days); `MAX_DOCS = 100_000` |
+| `find_` | **No** | `find_invoice_by_number` may rebuild the number index, which takes the writer lock |
 | `get_` | Yes | one document, no writer lock |
 | `root`, `clone`, `data_dir` | Yes | accessors |
 

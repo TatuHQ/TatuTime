@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const FORBIDDEN: &[&str] = &[
     "put_", "delete_", "update_", "create_", "ensure_", "mark_", "commit_", "remove_", "rename_",
-    "reset_", "write_", "list_", "merged_", "has_",
+    "reset_", "write_", "list_", "merged_", "has_", "find_",
 ];
 const ALLOWED: &[&str] = &["root", "clone", "data_dir"];
 
@@ -214,12 +214,13 @@ async fn handler(app: AppState) -> Result<(), ()> {
         .list_things()?;
     app.store.get_thing(id)?;            // bounded point read: allowed
     app.store.root();                    // accessor: allowed
+    app.store.find_things()?;
     app.store.list_ok()?; // store-blocking: allowed — reviewed
     Ok(())
 }
 "#;
     let found: Vec<String> = offences(sample).into_iter().map(|(_, m)| m).collect();
-    assert_eq!(found, vec!["put_thing", "list_things"]);
+    assert_eq!(found, vec!["put_thing", "list_things", "find_things"]);
 }
 
 #[test]

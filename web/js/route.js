@@ -5,6 +5,7 @@
 import { refreshPanel, suppressPanelRefresh, switchTab } from './boot.js';
 import { refreshTimeCal } from './calendar.js';
 import { $ } from './dom.js';
+import { closeInvoiceDetail, openInvoiceDetail, showInvoiceListPage } from './invoices.js';
 import { activeReportKey, selectReport, setReportCurrent } from './reports.js';
 import { releaseTemplatePreview, resumeTemplatePreview } from './settings.js';
 import { refreshDay, refreshWeek } from './timesheet.js';
@@ -28,6 +29,10 @@ function focusTab(tab) {
     tab.focus();
     return;
   }
+  // #624: a cold load into the invoice detail sub-page focuses the page heading
+  // (openInvoiceDetail), not the rail tab — skip the deferred tab focus so the
+  // two never race and drop the user on the rail instead of the document.
+  if (invoiceDetailId(window.location.pathname) !== null) return;
   window.addEventListener('load', () => {
     // The user may have selected another view in the meantime: only move focus
     // onto the tab that is still selected.
@@ -182,6 +187,29 @@ export const KNOWN_ROUTES = new Set(
     (typeof routes === 'string' ? [routes] : Object.values(routes))),
 );
 
+// #624: dynamic page routes — a literal prefix plus a `:param` segment. The
+// server serves the same shell for any matching path (`spa_page`'s `/invoices/`
+// prefix rule in lib.rs); the client parses the id out of `location.pathname`
+// and renders the dedicated detail view. Keep this in step with `SPA_PREFIXES`.
+export const DYNAMIC_ROUTES = ['/invoices/:id'];
+
+// The id of the invoice detail currently shown, or null when the register
+// list (or another view) is on screen. `currentRoute` reads it so the address
+// bar tracks the detail sub-page and Back returns to `/invoices`.
+let activeInvoiceDetailId = null;
+
+/// The invoice id a pathname names, or null when it is not an invoice detail
+/// route. The id is preserved verbatim (uuids are hex, but the router never
+/// rewrites a path segment it does not own).
+export function invoiceDetailId(pathname) {
+  const m = /^\/invoices\/([^/]+)$/i.exec((pathname || '').split('?')[0].replace(/\/+$/, ''));
+  return m && m[1] ? m[1] : null;
+}
+
+export function setActiveInvoiceDetail(id) {
+  activeInvoiceDetailId = id || null;
+}
+
 export function activeTabId(tablist) {
   const tab = document.querySelector(`${tablist} [role="tab"][aria-selected="true"]`);
   return tab ? tab.id : '';
@@ -190,6 +218,9 @@ export function activeTabId(tablist) {
 // The canonical path for the view currently shown.
 export function currentRoute() {
   const tab = activeTabId('#tabs');
+  // #624: the invoice detail sub-page owns its own URL while the Invoices
+  // section is selected; any other tab wins regardless of stale detail state.
+  if (tab === 'tab-invoices' && activeInvoiceDetailId) return `/invoices/${activeInvoiceDetailId}`;
   const routes = TAB_ROUTES[tab];
   if (typeof routes === 'string') return routes;
   if (tab === 'tab-timesheet') return routes[segActiveId] || DEFAULT_ROUTE;
@@ -248,17 +279,32 @@ export function syncRoute(forceReplace = false) {
 
 // Canonical route for a pathname, or null when it names no known view.
 export function normaliseRoute(pathname) {
-  const p = (pathname || '/').split('?')[0].replace(/\/+$/, '').toLowerCase();
+  const raw = (pathname || '/').split('?')[0].replace(/\/+$/, '');
+  const p = raw.toLowerCase();
   if (p === '' || p === '/') return DEFAULT_ROUTE;
   if (p === '/timesheets') return '/timesheets/day';
   if (p === '/reports') return '/reports/time-by-month';
   if (p === '/settings') return '/settings/security';
+  // #624: /invoices/<uuid> is the invoice detail sub-page (the id is kept as
+  // written; the prefix is matched case-insensitively like every other route).
+  const detailId = invoiceDetailId(raw);
+  if (detailId !== null) return `/invoices/${detailId}`;
   return KNOWN_ROUTES.has(p) ? p : null;
 }
 
 // Select the view named by `route` (already canonical). Returns false when
 // the view is unavailable (e.g. an admin-only panel for a member).
 export function applyRoute(route) {
+  // #624: an invoice detail route renders the dedicated sub-page. The render
+  // switches to the Invoices section and pushes the URL itself, so Back lands
+  // on the register.
+  const detailId = invoiceDetailId(route);
+  if (detailId !== null) {
+    return openInvoiceDetail(detailId);
+  }
+  // Any non-detail route drops the detail state, so the address bar and the
+  // list view agree after Back or a tab switch.
+  setActiveInvoiceDetail(null);
   const [, top, sub] = route.split('/');
   const tabFor = {
     timesheets: 'tab-timesheet',
@@ -277,6 +323,11 @@ export function applyRoute(route) {
   // panel's first refresh loads the report the URL names.
   if (top === 'reports') selectReport(sub || 'time-by-month');
   switchTab(tabFor);
+  // #624: Back into /invoices tears the detail down properly (releases the
+  // framed PDF, clears `invoicePreview`, returns focus to the row/tab), not
+  // just hide the detail page — a bare showInvoiceListPage leaves the stale
+  // preview state for the next refresh to re-fetch.
+  if (top === 'invoices') closeInvoiceDetail();
   if (tabFor === 'tab-timesheet') {
     const seg = { day: 'ts-day', week: 'ts-week', calendar: 'ts-cal' }[sub || 'day'];
     activateSeg(seg || 'ts-day', false);
@@ -515,6 +566,11 @@ export function initTabs() {
     // selected section; leaving the section must drop the marker, or the last
     // report (e.g. "Time by month") keeps looking selected everywhere.
     setReportCurrent(tab.id === 'tab-reports');
+    // #624: activating any rail tab drops the stale detail id (re-entering
+    // Invoices via the rail lands on the register list, never a detail the URL
+    // no longer names); the detail sub-page is reached only through its route.
+    setActiveInvoiceDetail(null);
+    if (tab.id === 'tab-invoices') showInvoiceListPage();
     const title = $('page-title');
     if (title) title.textContent = tab.textContent.trim();
     // #365: the sidebar hides the whole Settings section without touching any

@@ -8,7 +8,7 @@ import { $, addDays, announce, clearFormError, decorateUbuntuButton, isoDate, mo
 import { ADD_CATEGORY_VALUE, addCategory, addExpenseCategory, closeCategoryDialog, fillCategorySelect, openCategoryDialog, refreshCategories, refreshExpenses, refreshSubmissions, resetExpenseForm, saveExpense, submitWeek } from './expenses.js';
 import { refreshExpenseConversion, resetExpenseConversion, showConverted } from './fx.js';
 import { addPaymentRail, cancelCustomerEdit, cancelProjectEdit, cancelTaskEdit, contactRow, fillParentCustomers, fillTaskParents, prefillProjectParent, refreshCustomerPickers, refreshCustomerTable, refreshCustomersView, refreshProjectTable, refreshProjectsView, refreshTaskTable, refreshTasksView, saveCustomer, saveProject, saveTask } from './hierarchy.js';
-import { closeDeliveryRecord, closeInvoicePreview, closeSendEmailDialog, confirmSendEmail, dash, downloadInvoicePdf, ed, edCancel, edClose, edHasChanges, edLineRow, edLoadDefaults, edOpen, edRecalc, edSave, initInvoiceDropdowns, invoicePreview, markInvoiceSent, openEmailSettings, refreshInvoiceSummary, refreshInvoices, sendInvoiceEmail, setInvoicePeriod } from './invoices.js';
+import { closeDeliveryRecord, closeInvoiceDetail, closeSendEmailDialog, confirmSendEmail, dash, downloadInvoicePdf, ed, edCancel, edClose, edHasChanges, edLineRow, edLoadDefaults, edOpen, edRecalc, edSave, initInvoiceDropdowns, invoicePreview, markInvoiceSent, openEmailSettings, refreshInvoiceSummary, refreshInvoices, sendInvoiceEmail, setInvoicePeriod } from './invoices.js';
 import { markNotificationsRead, refreshNotifications } from './notifications.js';
 import { initReports, runReport } from './reports.js';
 import { initReceiptPreview } from './receipt.js';
@@ -255,7 +255,7 @@ export function wireWeekGrid() {
   $('week-row-project').addEventListener('change', async (e) => {
     await fillTaskSelect($('week-row-task'), $('week-row-customer').value, e.target.value, null);
   });
-  $('ip-close').addEventListener('click', closeInvoicePreview);
+  $('ip-close').addEventListener('click', closeInvoiceDetail);
   $('ip-download').addEventListener('click', () => {
     if (invoicePreview) downloadInvoicePdf(invoicePreview.inv.id, invoicePreview.inv.number);
   });
@@ -286,7 +286,7 @@ export function wireWeekGrid() {
   $('message-close').addEventListener('click', closeDeliveryRecord);
   wireDialogClose($('message-dialog'), closeDeliveryRecord);
   $('invoice-preview').addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeInvoicePreview();
+    if (e.key === 'Escape') closeInvoiceDetail();
   });
   $('org-form').addEventListener('submit', saveOrgProfile);
   $('org-accent').addEventListener('input', paintAccent);

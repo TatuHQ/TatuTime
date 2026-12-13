@@ -230,8 +230,8 @@ impl Store {
             self.invalidate_lock_snapshot();
             return Err(error);
         }
-        self.index_invoice_locked(&original)?;
-        self.index_invoice_locked(&revision)?;
+        self.index_invoice_locked(&original);
+        self.index_invoice_locked(&revision);
         Ok(revision)
     }
 
@@ -358,27 +358,42 @@ impl Store {
 
     /// Create the numbered invoice **and** advance the schedule under one
     /// lock (review B2): either both happen or neither, so a failed write
-    /// can never double-bill a period or silently skip it.
+    /// can never double-bill a period or silently skip it. (The
+    /// document→index pairing inside `create_invoice_inner` is #612.)
     pub fn create_invoice_and_advance(
         &self,
         invoice: Invoice,
         schedule: &RecurringSchedule,
     ) -> Result<Invoice, StoreError> {
         let _guard = self.write_lock()?;
-        let invoice = self.create_invoice_inner(invoice)?;
+        // Pre-checks that do not depend on the invoice run before it is
+        // persisted, so a failure here leaves nothing to roll back.
         // QA-05: an advancing schedule is normally an existing document, but a
         // missing one would be a *new* collection member — honour the cap.
-        if !self
-            .doc_path::<RecurringSchedule>(&schedule.id.to_string())
-            .exists()
-        {
-            self.ensure_capacity::<RecurringSchedule>()?;
-        }
+        self.ensure_capacity_for_new::<RecurringSchedule>(&schedule.id.to_string())?;
         std::fs::create_dir_all(self.root.join("schedules"))?;
-        write_json(
+        let invoice = self.create_invoice_inner(invoice)?;
+        let invoice_id = invoice.id.to_string();
+        if let Err(error) = write_json(
             &self.doc_path::<RecurringSchedule>(&schedule.id.to_string()),
             schedule,
-        )?;
+        ) {
+            // The invoice is already on disk (and the number ledger advanced).
+            // Roll the document back so the next tick cannot draft the same
+            // period twice; the sequence stays advanced because a number is
+            // never reused (review B3). The schedule error is the one the
+            // caller must see, but a failed rollback is a data-integrity
+            // problem of its own and must be visible in the log.
+            if let Err(e) = self.remove_doc_locked::<Invoice>(&invoice_id) {
+                tracing::warn!(
+                    invoice = %invoice_id,
+                    error = %e,
+                    "recurring rollback could not remove the draft; it may be drafted again"
+                );
+            }
+            self.unindex_invoice_locked(&invoice_id);
+            return Err(error);
+        }
         Ok(invoice)
     }
 
@@ -553,7 +568,7 @@ impl Store {
 #[cfg(test)]
 mod txn_tests {
     use super::*;
-    use crate::domain::{Currency, InvoiceLine, InvoiceStatus, LineKind};
+    use crate::domain::{Cadence, Currency, InvoiceLine, InvoiceStatus, LineKind, RecurMode};
 
     // Fixed due date shared by every issue test: assertions on due-date
     // propagation stay stable while each test varies only the transition.
@@ -868,6 +883,73 @@ mod txn_tests {
             store
                 .write_off_invoice(inv.id, "again".into(), Timestamp::now())
                 .is_err()
+        );
+    }
+
+    /// #611: the recurring path writes the invoice and then the schedule. If
+    /// the schedule write fails, the draft must not survive — otherwise the
+    /// next tick re-drafts the same period and both can be issued.
+    #[test]
+    fn a_failed_schedule_write_rolls_back_the_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        let schedule = RecurringSchedule {
+            id: Uuid::new_v4(),
+            customer_id: Uuid::new_v4(),
+            cadence: Cadence::Monthly,
+            mode: RecurMode::Time,
+            retainer_amount_minor: 0,
+            currency: Currency("EUR".into()),
+            active: true,
+            last_period_end: None,
+            created_at: crate::time::utc_timestamp(2026, 10, 1, 0, 0, 0),
+        };
+        // A directory at the schedule's document path makes the rename after
+        // the invoice has been persisted fail, exercising the rollback.
+        std::fs::create_dir_all(store.root().join("schedules")).unwrap();
+        std::fs::create_dir(
+            store
+                .root()
+                .join("schedules")
+                .join(format!("{}.json", schedule.id)),
+        )
+        .unwrap();
+
+        let draft = invoice();
+        let draft_id = draft.id;
+        let err = store
+            .create_invoice_and_advance(draft, &schedule)
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Io(_)),
+            "unexpected error: {err:?}"
+        );
+        // Prove the invoice was actually persisted before the rollback: the
+        // number ledger advanced. Without this the test would pass even if the
+        // failure happened before anything was written.
+        assert_eq!(
+            read_json::<u64>(&store.root().join("invoices").join(".seq.json")).unwrap(),
+            Some(1),
+            "the invoice must have been numbered and persisted before the rollback"
+        );
+        assert!(
+            store.get_invoice(draft_id).unwrap().is_none(),
+            "the draft document must be removed"
+        );
+        assert!(
+            store.find_invoice_by_number("INV-0001").unwrap().is_none(),
+            "the number index entry must be removed"
+        );
+        let index = store.root().join("invoices").join(".idx.numbers.json");
+        let entries: std::collections::HashMap<String, String> =
+            serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        assert!(
+            !entries.values().any(|id| id == &draft_id.to_string()),
+            "the hint must not point at the rolled-back draft"
+        );
+        assert!(
+            store.list_invoices().unwrap().is_empty(),
+            "the draft must be rolled back when the schedule write fails"
         );
     }
 }

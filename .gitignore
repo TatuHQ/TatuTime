@@ -41,3 +41,6 @@ gui-test/node_modules
 # Python bytecode from the real-browser gate (gui-test/browser-smoke.py)
 __pycache__/
 *.pyc
+
+# Harness/agent working docs — never part of the application.
+.opencode/

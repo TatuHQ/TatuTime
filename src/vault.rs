@@ -214,7 +214,8 @@ impl VaultSlot {
         self.read().clone()
     }
 
-    /// Replace the boot state (enable/disable/regenerate).
+    /// Replace the boot state (enable/disable/regenerate). Callers must hold
+    /// `gate()` so a concurrent secret write cannot observe the swap.
     pub fn install(&self, boot: VaultBoot) {
         *write_lock(&self.inner) = boot;
     }
@@ -608,7 +609,9 @@ impl SecretVault {
     /// Store/overwrite several secrets in **one** encrypted write. Used by the
     /// SMTP settings form so a partially applied configuration (new host, old
     /// port) is never persisted: either the whole map lands or the 500 leaves
-    /// the previous settings in place.
+    /// the previous settings in place. The in-memory map is updated before
+    /// `persist`; on failure disk keeps the previous map and the process keeps
+    /// the new one until restart.
     pub fn put_many(&self, entries: &[(String, String)]) -> Result<(), VaultError> {
         let mut map = lock(&self.data);
         for (key, value) in entries {
@@ -954,6 +957,46 @@ mod tests {
         .join();
         // The gate is still usable after the panic: the admin API is not wedged.
         drop(poisoned.gate());
+    }
+
+    /// #615: a secret write must wait for the lifecycle gate, so it can never
+    /// persist through a handle whose key was replaced by a regenerate.
+    #[test]
+    fn a_held_gate_blocks_a_vault_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let boot = open_for_boot(dir.path(), None, None, true).unwrap();
+        let slot = VaultSlot::disabled(DisabledReason::Config);
+        slot.install(boot);
+
+        let held = slot.gate();
+        assert!(matches!(
+            slot.gate.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let writer = {
+            let slot = slot.clone();
+            std::thread::spawn(move || {
+                started_tx.send(()).unwrap();
+                let _gate = slot.gate();
+                let vault = slot.get().expect("vault enabled");
+                vault.put("probe", "value").unwrap();
+            })
+        };
+        // The writer has started and is blocked on the gate we hold.
+        started_rx.recv().unwrap();
+        assert!(
+            slot.get().unwrap().keys().is_empty(),
+            "no write may land while the gate is held"
+        );
+        assert!(
+            !dir.path().join("secrets.bin").exists(),
+            "no store may be created while the gate is held"
+        );
+
+        drop(held);
+        writer.join().unwrap();
+        assert_eq!(slot.get().unwrap().get("probe").as_deref(), Some("value"));
     }
 
     #[test]

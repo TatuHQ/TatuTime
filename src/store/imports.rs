@@ -517,6 +517,24 @@ impl Store {
         let mut task_keys = Vec::new();
         let mut category_ids = Vec::new();
 
+        // The planner reports an over-ceiling default rate on a referenced
+        // create choice, but this commit also writes customer choices no row
+        // references. Refuse the batch before the first write; never clamp.
+        if batch.choices.customers.iter().any(|choice| {
+            matches!(
+                choice,
+                crate::domain::CustomerChoice::Create {
+                    default_rate_minor,
+                    ..
+                } if *default_rate_minor > crate::domain::MONEY_CEILING_MINOR
+            )
+        }) {
+            return Err(StoreError::Conflict(format!(
+                "a new customer default rate must be at most {}",
+                crate::domain::MONEY_CEILING_MINOR
+            )));
+        }
+
         for choice in &batch.choices.customers {
             if let crate::domain::CustomerChoice::Create {
                 source_client,
@@ -1016,7 +1034,7 @@ impl Store {
                 });
                 write_json(&self.doc_path::<Invoice>(&invoice.id.to_string()), invoice)?;
                 self.invalidate_lock_snapshot();
-                self.index_invoice_locked(invoice)?;
+                self.index_invoice_locked(invoice);
                 self.advance_invoice_high_water(&invoice.number)?;
             }
             Ok(ImportCommitOutcome {
@@ -1066,13 +1084,18 @@ impl Store {
     }
 
     /// Sidecars the commit mutates. Their previous bytes are journaled and
-    /// restored on rollback, so an index cannot point at a removed record and
-    /// a retry cannot observe an advanced number ledger.
+    /// restored on rollback, so the entry/expense indexes cannot point at a
+    /// removed record and a retry cannot observe an advanced number ledger.
+    /// The invoice number index is deliberately not journaled (#612): it is a
+    /// hint that the read path rebuilds, so a stale entry after a rollback is
+    /// harmless.
     fn import_sidecar_paths(&self) -> Vec<PathBuf> {
+        // The number index is a hint (#612): the read path rebuilds it from the
+        // documents, so it is deliberately not journaled. A directory or a
+        // corrupt file at that path must never fail an import or its rollback.
         [
             "invoices/.seq.json",
             "invoices/.seq.prefixes.json",
-            "invoices/.idx.numbers.json",
             "entries/.idx.users.json",
             "expenses/.idx.users.json",
         ]
@@ -1100,6 +1123,16 @@ impl Store {
 
     fn restore_import_sidecars(&self, sidecars: &[JournalFile]) -> Result<(), StoreError> {
         for sidecar in sidecars {
+            // A journal serialized before #612 can still name the invoice
+            // number index. It is a hint now: skip it so an old `Prepared`
+            // journal can never fail boot recovery on that path.
+            if sidecar.path.ends_with(".idx.numbers.json") {
+                tracing::debug!(
+                    path = %sidecar.path,
+                    "skipping an invoice hint from an older import journal"
+                );
+                continue;
+            }
             let path = self.root.join(&sidecar.path);
             match &sidecar.bytes {
                 Some(bytes) => write_bytes_atomic(&path, bytes)?,
@@ -1530,6 +1563,45 @@ mod tests {
                 .commit_import(second_id, &duplicate.revision, Timestamp::now())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn commit_refuses_an_unreferenced_customer_create_above_the_rate_ceiling() {
+        let (_dir, store, cid, uid, cat) = fixture();
+        let mut choices = choices(cid, uid, cat);
+        // No row references this choice, so the plan never reports it; commit
+        // would otherwise create the customer with an out-of-domain rate.
+        choices.customers.push(CustomerChoice::Create {
+            source_client: "Ghost".into(),
+            name: "Ghost".into(),
+            currency: Currency("EUR".into()),
+            default_rate_minor: 100_000_001,
+        });
+        let id = Uuid::new_v4();
+        store.create_import_batch(batch(id, choices)).unwrap();
+        store
+            .stage_import_source(
+                id,
+                ImportKind::Time,
+                "time.csv",
+                csv().as_bytes(),
+                Timestamp::now(),
+            )
+            .unwrap();
+        let preview = store.import_preview(id).unwrap();
+        assert!(preview.ready, "{:?}", preview.issues);
+        let error = store
+            .commit_import(id, &preview.revision, Timestamp::now())
+            .unwrap_err();
+        assert!(matches!(error, StoreError::Conflict(_)), "{error:?}");
+        assert!(
+            store
+                .list_customers()
+                .unwrap()
+                .iter()
+                .all(|customer| customer.name != "Ghost")
+        );
+        assert!(store.list_all_entries().unwrap().is_empty());
     }
 
     #[test]

@@ -7,7 +7,7 @@ import { catalogItems } from './billing.js';
 import { startApp, switchTab } from './boot.js';
 import { $, announce, askConfirm, askPrompt, clearFormError, el, formatMoney, iconActionsCell, panelRefresh, rowAction, showFormError, singleFlight, statusChip } from './dom.js';
 import { convertMinor, currencyCode, fetchRateQuote } from './fx.js';
-import { applyRoute, normaliseRoute } from './route.js';
+import { applyRoute, normaliseRoute, setActiveInvoiceDetail } from './route.js';
 import { createSeqGuard } from './seq.js';
 import { closeSelectMenus, enhanceSelect } from './select.js';
 import { pdfDeadline, renderPdfDocument } from './pdf.js';
@@ -40,74 +40,11 @@ async function refreshInvoicesBody() {
   const invoices = dashFilter(data.invoices || []); // #135 filters + sort
   const tbody = $('invoice-table').querySelector('tbody');
   tbody.textContent = '';
-  const action = rowAction; // #189: shared builder
   for (const inv of invoices) {
-    const actions = [];
     // Balance semantics (#114): legacy paid docs without a ledger count as
     // fully settled; a written-off balance is forgiven, not outstanding.
     const balance = invBalance(inv); // #189: shared semantic
     const open = isOpenInvoice(inv);
-    const superseded = Boolean(inv.superseded_by);
-    const edit = () => action('link', 'Edit',
-      () => api.get(`/invoices/${seg(inv.id)}`).then(edOpen, (e) => announce(e.message)),
-      'Edit, or create a correction revision of, this invoice', 'edit');
-    const remove = () => action('danger', 'Delete', () => removeInvoice(inv.id),
-      'Delete this invoice, its archived PDF and any recorded payments', 'delete');
-    if (superseded) {
-      // History only: the active correction revision owns the live actions,
-      // but every invoice can still be deleted outright.
-      actions.push(
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the superseded original PDF', 'file'),
-        remove(),
-      );
-    } else if (inv.status === 'draft') {
-      actions.push(
-        edit(),
-        action('link', 'Issue', () => issueInvoice(inv), 'Issue invoice', 'credit-card'),
-        action('danger', 'Delete', () => removeInvoice(inv.id), 'Delete invoice', 'delete'),
-      );
-    } else if (open) {
-      actions.push(
-        edit(),
-        action('link', 'Record payment', () => recordPayment(inv, balance),
-          'Record a full or partial payment (partly paid keeps the rest open)', 'credit-card'),
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the archived invoice PDF', 'file'),
-        action('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
-          'Choose recipients and send this invoice (PDF attached)', 'contact'),
-        action('link', 'Email copy', () => emailInvoiceCopy(inv),
-          'Send a PDF copy to the accountant (address from Settings)', 'email'),
-        action('danger', 'Write off', () => writeOffInvoice(inv, balance),
-          'Forgive the remaining balance (final; excluded from outstanding)', 'ignored'),
-        remove(),
-      );
-    } else if (inv.status === 'paid') {
-      actions.push(
-        edit(),
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the archived invoice PDF', 'file'),
-        action('link', 'Email', (evt) => emailInvoice(inv, evt.currentTarget),
-          'Choose recipients and send this invoice (PDF attached)', 'contact'),
-        action('link', 'Email copy', () => emailInvoiceCopy(inv),
-          'Send a PDF copy to the accountant (address from Settings)', 'email'),
-        remove(),
-      );
-    } else {
-      // Written off: the corrected document can still be revised and resent.
-      actions.push(
-        edit(),
-        action('link', 'PDF', () => downloadInvoicePdf(inv.id, inv.number),
-          'Download the archived invoice PDF', 'file'),
-        remove(),
-      );
-    }
-    // #133: selecting the row (its Preview button, a click anywhere on the
-    // row, or Enter with the row focused) opens the live document preview.
-    actions.unshift(
-      action('link', 'Preview', (evt) => openInvoicePreview(inv, evt.currentTarget),
-        'Preview this invoice document', 'show'),
-    );
     // The frozen subject (#354): snapshot at issue, display only. It rides
     // under the invoice number as a quiet subtitle, never as a new column and
     // never as editable text.
@@ -116,14 +53,18 @@ async function refreshInvoicesBody() {
       el('tr', {
         attrs: {
           tabindex: '0',
-          'aria-label': `Invoice ${inv.number}${subject ? ` — ${subject}` : ''} — activate to preview`,
+          'aria-label': `Invoice ${inv.number}${subject ? ` — ${subject}` : ''} — activate to open`,
         },
+        data: { invoiceId: inv.id },
         on: {
+          // #624: selecting the row (its Open button, a click anywhere on the
+          // row, or Enter with the row focused) opens the dedicated detail
+          // page; the row itself is the opener focus returns to on Back.
           click: (e) => {
-            if (!e.target.closest('button')) openInvoicePreview(inv, null);
+            if (!e.target.closest('button')) openInvoiceDetail(inv.id, e.currentTarget);
           },
           keydown: (e) => {
-            if (e.key === 'Enter') openInvoicePreview(inv, e.currentTarget);
+            if (e.key === 'Enter') openInvoiceDetail(inv.id, e.currentTarget);
           },
         },
       }, [
@@ -136,10 +77,6 @@ async function refreshInvoicesBody() {
         el('td', { cls: 'num', text: `${inv.currency} ${formatMoney(inv.total_minor)}` }),
         el('td', { cls: 'num', text: open ? `${inv.currency} ${formatMoney(balance)}` : '\u2014' }),
         el('td', {}, [
-          // The chip's second argument is the emphasis flag, and `open` here is
-          // isOpenInvoice (collectable now): sent and partly paid read positive
-          // while draft, paid and written off stay neutral. The label is the
-          // ratified lifecycle vocabulary (#349) -- presentation only.
           statusChip(statusLabel(inv.status), open),
           inv.superseded_by
             ? el('span', {
@@ -153,10 +90,13 @@ async function refreshInvoicesBody() {
               attrs: { title: 'Correction revision of the earlier document with the same number' },
             }, [statusChip('Correction')])
             : null,
-          // Import provenance is history, not a second status: it is shown as
-          // an Imported entry in the invoice timeline instead of a chip here.
         ]),
-        iconActionsCell(actions),
+        iconActionsCell([
+          // #624: the register row is a single entry point into the detail page;
+          // the lifecycle actions moved there (detailActions, rendered on open).
+          rowAction('link', 'Open', (evt) => openInvoiceDetail(inv.id, evt.currentTarget.closest('tr')),
+            'Open this invoice', 'show'),
+        ]),
       ]),
     );
   }
@@ -165,14 +105,18 @@ async function refreshInvoicesBody() {
     ? 'No invoices match the current filters.'
     : 'No invoices yet.';
   if (invoicePreview) {
-    const fresh = invoices.find((i) => i.id === invoicePreview.id);
+    // #624: the detail page re-renders from the *unfiltered* list, so a payment
+    // or write-off that moves the invoice out of the active register filter
+    // still updates the open document instead of tearing it down.
+    const fresh = (data.invoices || []).find((i) => i.id === invoicePreview.id);
     if (fresh) {
       const opener = invoicePreview.opener;
       // #349: awaited so callers that act on the refreshed panel (the delivery
       // actions) see the new render and history, not the pre-action state.
       await openInvoicePreview({ ...fresh }, opener && document.contains(opener) ? opener : null);
     } else {
-      closeInvoicePreview();
+      // The invoice is genuinely gone (deleted) — close the detail and return.
+      closeInvoiceDetail();
     }
   }
   await refreshInvoiceSummary(data.invoices || []); // #189: reuse the list we just fetched
@@ -787,10 +731,12 @@ export function isOpenInvoice(inv) {
 // The ratified Open/Closed grouping (the owner's definition): an invoice is
 // **Closed** once it is paid or written off and **Open** in every other state —
 // draft, issued (sent) and partly paid. This is the single home of that rule,
-// used by the register's Open filter and by the Trends chart's Closed series. It
-// is deliberately NOT isOpenInvoice, which keeps the narrower "collectable now"
+// used by the register's Open filter and by refreshInvoiceSummary. It is
+// deliberately NOT isOpenInvoice, which keeps the narrower "collectable now"
 // meaning above: a draft is open for the register but is not collectable, so it
-// never offers "Record payment".
+// never offers "Record payment". The Trends chart (#623) does not use it: the
+// chart reads the raw status, because `paid` and `written_off` are separate
+// segments and only `paid` is charted.
 export function isClosedInvoice(inv) {
   return inv.status === 'paid' || inv.status === 'written_off';
 }
@@ -861,48 +807,86 @@ export function dashFilter(invoices) {
 
 // -------------------------------------------------------- trends chart (#F) --
 //
-// The chart is presentation only: the same balances and ledger entries the
-// register shows, in minor units, and nothing here is ever written back. Three
-// things #F fixes in the view:
+// The chart is presentation only: four status series derived from the invoice
+// list the register already holds, in minor units, and nothing here is ever
+// written back. Three things #F fixes in the view:
 //
 //   * the month axis is a *name*, not a letter — three-letter codes that
 //     collapse to one letter at narrow widths. The variant is chosen in CSS
 //     (no re-render on resize) and the short one is `aria-hidden`, so no screen
 //     reader is ever read the same month twice;
-//   * hovering a bar answers the question the chart raises: which month, how
-//     much open, how much paid;
+//   * hovering a segment answers the question the chart raises: which month,
+//     which status, how much (#623);
 //   * quantities in other currencies are no longer silently dropped. With a
 //     `base_currency` configured (appconfig, #D) every currency is combined in
 //     that unit and the rate used is printed under the chart; without one the
 //     historical single-currency view stands, and it now *says* so.
 //
-// The second series is **Closed**, not "Paid" (the ratified Open/Closed
-// grouping): it counts every invoice that has left the open set — paid AND
-// written off — so the hover, the subtitle and the accessible name all say
-// "Closed", while the persisted status enum (`paid`/`written_off`) is untouched.
+// #623 replaces the two-bar Open/Closed pair with one stacked column per month:
+// draft, sent, late and paid. Each segment is the full `total_minor` of the
+// invoices in that state — one bucket per invoice, never a partial balance —
+// bucketed by the invoice's period end. Written-off money is forgiven, not a
+// trend, so a written-off invoice belongs to none of the four and the note
+// under the chart states that. `/invoices`, the register and the summary are
+// untouched: everything here is derived from the already-fetched list.
 
 // The three-letter axis table is the app's one month table (#189,
 // `timesheet.js`), imported rather than copied; only the long names are new
 // here, because the hover sentence says "March 2026", not "Mar 2026".
 const MONTH_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-const emptySeries = () => ({ open: Array(12).fill(0), closed: Array(12).fill(0) });
+// Top-to-bottom order of the stacked column (and the order in every name):
+// draft at the top, paid at the base.
+const SERIES_KEYS = ['draft', 'sent', 'late', 'paid'];
+const SERIES_LABEL = { draft: 'Draft', sent: 'Sent', late: 'Late', paid: 'Paid' };
 
-/// The open/closed month series for the selected year, **grouped by source
+const emptySeries = () => ({
+  draft: Array(12).fill(0),
+  sent: Array(12).fill(0),
+  late: Array(12).fill(0),
+  paid: Array(12).fill(0),
+});
+
+/// Which stacked segment an invoice belongs to (#623), or `null` when the chart
+/// leaves it out. The register's own predicate (`isOpenInvoice`) is narrower —
+/// "collectable now" — so it is not reused here: a draft is charted, it just
+/// never offers Record payment.
+///
+///   * `draft` — not issued yet;
+///   * `paid` — settled;
+///   * `issued` / `partly_paid` — `late` once the due date is before today,
+///     otherwise `sent`. A document without a due date cannot be late, so it
+///     stays `sent`. `today` is the **UTC** date (`toISOString`), the exact
+///     comparison the detail panel makes when it prints "(overdue)"; the
+///     `due_date` field is date-only, so both sides sort as strings.
+///   * `written_off` — excluded: the money was forgiven, so it belongs to none.
+function statusSeriesKey(inv, today) {
+  switch (inv.status) {
+    case 'draft': return 'draft';
+    case 'paid': return 'paid';
+    case 'issued':
+    case 'partly_paid':
+      return inv.due_date && inv.due_date < today ? 'late' : 'sent';
+    default: return null; // written_off, or a status this build does not know
+  }
+}
+
+/// The status month series for the selected year, **grouped by source
 /// currency** (#F). Grouping first is what keeps the money honest once a
 /// conversion is applied: sums are converted, never the individual invoices, so
 /// rounding cannot accumulate across them (#11).
 ///
-///   * `open` — the outstanding balance of every invoice still in the open set
-///     (draft | issued | partly paid), bucketed by the invoice's period end, as
-///     before.
-///   * `closed` — every amount that has left that set this year: each payment by
-///     its `received_at`, a legacy settled invoice (no ledger) by `paid_at`, and a
-///     written-off invoice's **forgiven remainder** by `written_off_at`. Adding
-///     only the remainder — never `total_minor` — is what stops a partly-paid
-///     then written-off invoice from counting its received payment twice.
+/// Every charted invoice contributes its whole `total_minor` to exactly one
+/// bucket, in the month of its `period_to` — no balance arithmetic, no payment
+/// ledger: the four segments of a month always add up to the totals of the
+/// invoices that month. Invoices outside the selected year and written-off
+/// invoices contribute nothing.
 export function chartSeriesByCurrency(invoices) {
   const byCur = new Map();
+  // The chart compares due dates against the UTC date (`toISOString`), the same
+  // clock the detail panel's "(overdue)" uses — never the browser-local date, so
+  // one invoice cannot be late on one screen and sent on another.
+  const today = new Date().toISOString().slice(0, 10);
   const monthIndex = (value) => {
     const month = Number(String(value).slice(5, 7)) - 1;
     return month >= 0 && month < 12 ? month : null;
@@ -912,50 +896,11 @@ export function chartSeriesByCurrency(invoices) {
     return byCur.get(cur);
   };
   for (const i of invoices) {
-    const series = bucket(i.currency || '');
-    const cy = String(i.period_to).slice(0, 4) === String(dash.year);
-    if (cy && !isClosedInvoice(i)) {
-      const month = monthIndex(i.period_to);
-      if (month !== null) series.open[month] += invBalance(i);
-    }
-    const paidMinor = (i.payments || []).reduce((a, p) => a + p.amount_minor, 0);
-    for (const p of i.payments || []) {
-      const m = String(p.received_at).slice(0, 7);
-      const month = monthIndex(m);
-      if (m.slice(0, 4) === String(dash.year) && month !== null) series.closed[month] += p.amount_minor;
-    }
-    if (!i.payments || i.payments.length === 0) {
-      const pm = String(i.paid_at || '').slice(0, 7);
-      const month = monthIndex(pm);
-      if (i.status === 'paid' && pm.slice(0, 4) === String(dash.year) && month !== null) {
-        series.closed[month] += i.total_minor;
-      }
-    }
-    // Imported invoices carry a reviewed historical settlement
-    // (`opening_paid_minor`) instead of a payment ledger. Count it in the
-    // Closed series in the month of the reviewed issue date, falling back to
-    // the period end; without this every imported settled invoice is invisible
-    // to the trend.
-    const openingPaid = i.imported?.opening_paid_minor || 0;
-    if (openingPaid > 0) {
-      const basis = String(i.document?.invoice_date || i.period_to || '').slice(0, 7);
-      const month = monthIndex(basis);
-      if (basis.slice(0, 4) === String(dash.year) && month !== null) {
-        series.closed[month] += openingPaid;
-      }
-    }
-    if (i.status === 'written_off') {
-      // The domain stamps `written_off_at` on the write-off, so a forgiven
-      // balance is bucketed by the month it was actually forgiven. A document
-      // that somehow lacks the stamp (a legacy hand-edited file) falls back to
-      // the invoice's period end — the same month the Open series already uses
-      // for this invoice — rather than inventing a date.
-      const wm = String(i.written_off_at || i.period_to).slice(0, 7);
-      const month = monthIndex(wm);
-      if (wm.slice(0, 4) === String(dash.year) && month !== null) {
-        series.closed[month] += Math.max(i.total_minor - paidMinor, 0);
-      }
-    }
+    const month = monthIndex(i.period_to);
+    if (month === null || String(i.period_to).slice(0, 4) !== String(dash.year)) continue;
+    const key = statusSeriesKey(i, today);
+    if (!key) continue;
+    bucket(i.currency || '')[key][month] += i.total_minor;
   }
   return byCur;
 }
@@ -992,34 +937,69 @@ function rateCaption(quotes, base) {
   return dates.length ? `${parts.join(' \u00b7 ')} (${dates.join(', ')})` : parts.join(' \u00b7 ');
 }
 
-/// Draws one 12-month, 2-bar-per-month series (24 bars, #135) and the single
-/// line of context under it.
+/// The one line under the chart. #623 makes it state the unit and the bucketing
+/// basis and to name the exclusion; an `extra` sentence (the applied rates, or
+/// why currencies were left alone) comes first when there is one.
+function chartBasis(unit, extra = '') {
+  const basis = `By invoice period end in ${unit}. Written-off invoices are excluded.`;
+  if (!extra) return basis;
+  const lead = /[.?!]$/.test(extra) ? extra : `${extra}.`;
+  return `${lead} ${basis}`;
+}
+
+/// Draws twelve stacked status columns (#623) and the single line of context
+/// under them. Each column is rounded to pixels **once**, against the shared
+/// maximum month total; the four segment heights are then the rounded
+/// cumulative boundaries, so they always add up to that column height. A
+/// positive column never vanishes completely — its largest segment keeps at
+/// least 1px — while an absent amount stays 0px instead of inflating the stack.
 function drawChart({ series, unit, subtitle, note }) {
   $('inv-year-label').textContent = String(dash.year);
   $('inv-chart-title').textContent = subtitle;
-  const max = Math.max(...series.open, ...series.closed, 1);
+  const monthTotal = (m) => SERIES_KEYS.reduce((sum, key) => sum + series[key][m], 0);
+  const max = Math.max(1, ...Array.from({ length: 12 }, (_, m) => monthTotal(m)));
   const chart = $('inv-chart');
   chart.textContent = '';
   const labels = [];
   for (let m = 0; m < 12; m += 1) {
-    // Both bars of a month carry the same sentence, so hovering either one
-    // answers for the month: period, then open and closed in the chart's unit.
-    const hover =
-      `${MONTH_FULL[m]} ${dash.year} \u2014 Open ${unit} ${formatMoney(series.open[m])}` +
-      ` \u00b7 Closed ${unit} ${formatMoney(series.closed[m])}`;
+    const total = monthTotal(m);
+    const column = total > 0 ? Math.max(1, Math.round((total / max) * 54)) : 0;
+    // Cumulative rounding: segment = boundary minus what the segments above
+    // already took, so the sum is exactly `column` (no per-segment 1px floor
+    // could make four slivers taller than one larger bar).
+    const heights = {};
+    let allocated = 0;
+    let cumulative = 0;
+    for (const key of SERIES_KEYS) {
+      cumulative += series[key][m];
+      const boundary = total > 0 ? Math.round((cumulative / total) * column) : 0;
+      heights[key] = boundary - allocated;
+      allocated = boundary;
+    }
+    // At a 1px column only one segment can show; it must be the largest one.
+    const largest = SERIES_KEYS.reduce(
+      (best, key) => (series[key][m] > series[best][m] ? key : best),
+      SERIES_KEYS[0],
+    );
+    if (column > 0 && heights[largest] === 0) {
+      const donor = SERIES_KEYS.find((key) => heights[key] > 0);
+      if (donor) heights[donor] -= 1;
+      heights[largest] = 1;
+    }
+    const segments = [];
+    const parts = [];
+    for (const key of SERIES_KEYS) {
+      const amount = series[key][m];
+      // One title per segment: hovering answers for that status in that month.
+      segments.push(el('span', {
+        cls: `inv-bar ${key}`,
+        style: `height:${heights[key]}px`,
+        attrs: { title: `${MONTH_FULL[m]} ${dash.year} \u2014 ${SERIES_LABEL[key]} ${unit} ${formatMoney(amount)}` },
+      }));
+      parts.push(`${key} ${formatMoney(amount)}`);
+    }
     const col = el('div', { cls: 'inv-col-chart' }, [
-      el('div', { cls: 'inv-bars' }, [
-        el('span', {
-          cls: 'inv-bar open',
-          style: `height:${Math.max(2, Math.round((series.open[m] / max) * 54))}px`,
-          attrs: { title: hover },
-        }),
-        el('span', {
-          cls: 'inv-bar closed',
-          style: `height:${Math.max(2, Math.round((series.closed[m] / max) * 54))}px`,
-          attrs: { title: hover },
-        }),
-      ]),
+      el('div', { cls: 'inv-bars' }, segments),
       // Full code by default, single letter on a narrow screen: two variants of
       // one label, toggled by a media query so the width is a CSS decision and
       // the short one is never announced (aria-hidden).
@@ -1029,11 +1009,13 @@ function drawChart({ series, unit, subtitle, note }) {
       ]),
     ]);
     chart.appendChild(col);
-    labels.push(`${MONTH_NAMES[m]}: open ${formatMoney(series.open[m])}, closed ${formatMoney(series.closed[m])}`);
+    // The month total comes first: it is what the column's height encodes, and
+    // the four segments are then read as its composition (#623 review).
+    labels.push(`${MONTH_NAMES[m]}: total ${formatMoney(total)}, ${parts.join(', ')}`);
   }
   // #191: children of a role="img" node are presentational to AT, so the
   // per-month summary must ride the accessible NAME, not the subtree.
-  chart.setAttribute('aria-label', `Monthly open versus closed amounts in ${unit}, ${dash.year}. ${labels.join('; ')}`);
+  chart.setAttribute('aria-label', `Monthly invoice status amounts in ${unit}, ${dash.year}. ${labels.join('; ')}`);
   $('inv-chart-note').textContent = note;
 }
 
@@ -1046,7 +1028,7 @@ async function drawConverted(byCur, codes, base, primary) {
   const unconverted = (note) => drawChart({
     series: byCur.get(unit) || emptySeries(),
     unit,
-    subtitle: `Open vs closed (${unit}) \u2014 ${dash.year}`,
+    subtitle: `Invoice status (${unit}) \u2014 ${dash.year}`,
     note,
   });
   const quotes = [];
@@ -1055,7 +1037,7 @@ async function drawConverted(byCur, codes, base, primary) {
     try {
       quotes.push(await fetchRateQuote(cur, base));
     } catch {
-      unconverted(`Exchange rates unavailable \u2014 showing ${unit} unconverted.`);
+      unconverted(chartBasis(unit, `Exchange rates unavailable \u2014 showing ${unit} unconverted.`));
       return;
     }
   }
@@ -1064,17 +1046,22 @@ async function drawConverted(byCur, codes, base, primary) {
     // The base unit needs no rate at all: its own amounts are already there.
     const rate = cur === base ? null : quotes.find((q) => q.from === cur)?.rate;
     for (let m = 0; m < 12; m += 1) {
-      const open = rate === null ? series.open[m] : convertMinor(series.open[m], rate);
-      const closed = rate === null ? series.closed[m] : convertMinor(series.closed[m], rate);
-      if (!Number.isFinite(open) || !Number.isFinite(closed)) {
-        unconverted(`Exchange rates unavailable \u2014 showing ${unit} unconverted.`);
-        return;
+      for (const key of SERIES_KEYS) {
+        const value = rate === null ? series[key][m] : convertMinor(series[key][m], rate);
+        if (!Number.isFinite(value)) {
+          unconverted(chartBasis(unit, `Exchange rates unavailable \u2014 showing ${unit} unconverted.`));
+          return;
+        }
+        totals[key][m] += value;
       }
-      totals.open[m] += open;
-      totals.closed[m] += closed;
     }
   }
-  drawChart({ series: totals, unit: base, subtitle: `Open vs closed (${base}) \u2014 ${dash.year}`, note: rateCaption(quotes, base) });
+  drawChart({
+    series: totals,
+    unit: base,
+    subtitle: `Invoice status (${base}) \u2014 ${dash.year}`,
+    note: chartBasis(base, rateCaption(quotes, base)),
+  });
 }
 
 export function dashRenderOverview(invoices) {
@@ -1091,10 +1078,10 @@ export function dashRenderOverview(invoices) {
   drawChart({
     series: byCur.get(unit) || emptySeries(),
     unit,
-    subtitle: `Open vs closed (${unit}) \u2014 ${dash.year}`,
-    note: codes.length > 1
+    subtitle: `Invoice status (${unit}) \u2014 ${dash.year}`,
+    note: chartBasis(unit, codes.length > 1
       ? `Showing ${unit} only \u2014 set a base currency in Settings to combine ${codes.join(', ')}.`
-      : '',
+      : ''),
   });
   // Second paint (#F): with a base currency configured, re-draw in that unit.
   // The rates are read once per render — never once per bar — and a failure
@@ -1111,7 +1098,11 @@ export function dashRenderOverview(invoices) {
 // ------------------------------------------- invoice detail panel (#349) --
 //
 // Selecting a register row opens the invoice detail view (#133): the invoice's
-// *rendered document*, its activity history, and the two delivery actions.
+// *rendered document*, its activity history, and the delivery actions. #624
+// moves it from an inline region into the dedicated `/invoices/{id}` sub-page:
+// the register row is now a single "Preview" entry point, and the lifecycle
+// actions (Issue / Record payment / Email / Email copy / Write off / Delete /
+// Edit) render on the detail page next to the document they act on.
 //
 // The document is the live render from GET /invoices/{id}/pdf/preview, fetched
 // with the app's own credentialed request and framed from a client-side blob:
@@ -1121,6 +1112,66 @@ export function dashRenderOverview(invoices) {
 // already permits. Nothing the server returns is ever inserted as markup: the
 // document is a binary body, and every string of the history enters the DOM
 // through textContent / the el() builder.
+
+/// The invoice lifecycle actions the detail page carries, relocated from the old
+/// register row (#624). Download PDF and Record payment already live on the
+/// detail page (`#ip-download`, `#ip-record-payment`), so they are not repeated
+/// here; only the actions without a canonical control are rendered: Edit (or a
+/// correction revision), Issue, Email, Email copy, Write off and Delete.
+function detailActions(inv) {
+  const balance = invBalance(inv);
+  const open = isOpenInvoice(inv);
+  const superseded = Boolean(inv.superseded_by);
+  const edit = () => rowAction('', 'Edit',
+    () => api.get(`/invoices/${seg(inv.id)}`).then(edOpen, (e) => announce(e.message)),
+    'Edit, or create a correction revision of, this invoice', 'edit');
+  const remove = () => rowAction('danger', 'Delete', () => removeInvoice(inv.id),
+    'Delete this invoice, its archived PDF and any recorded payments', 'delete');
+  const emailCopy = () => rowAction('', 'Email copy', () => emailInvoiceCopy(inv),
+    'Send a PDF copy to the accountant (address from Settings)', 'copy');
+  const writeOff = () => rowAction('danger', 'Write off', () => writeOffInvoice(inv, balance),
+    'Forgive the remaining balance (final; excluded from outstanding)', 'ignored');
+  if (superseded) {
+    // History only: the active correction revision owns the live actions,
+    // but every invoice can still be deleted outright.
+    return [remove()];
+  }
+  if (inv.status === 'draft') {
+    // A draft has no delivery yet: Issue is the forward (primary) action.
+    return [
+      rowAction('', 'Issue', () => issueInvoice(inv), 'Issue invoice', 'play', true),
+      edit(),
+      remove(),
+    ];
+  }
+  if (open) {
+    return [edit(), emailCopy(), writeOff(), remove()];
+  }
+  if (inv.status === 'paid') {
+    return [edit(), emailCopy(), remove()];
+  }
+  // Written off: the corrected document can still be revised and resent.
+  return [edit(), remove()];
+}
+
+/// Swap the two invoice sub-pages: the register list and the detail document.
+/// Both live inside `#panel-invoices`; exactly one is shown at a time.
+export function showInvoiceListPage() {
+  $('invoice-detail-page').hidden = true;
+  $('invoice-list-page').hidden = false;
+}
+
+function showInvoiceDetailPage() {
+  $('invoice-list-page').hidden = true;
+  $('invoice-detail-page').hidden = false;
+}
+
+/// Focus the detail page heading so keyboard/screen-reader users land on the
+/// document the route just opened (never on the rail the click came from).
+function focusInvoiceDetailHeading() {
+  const heading = $('ip-title');
+  if (heading && typeof heading.focus === 'function') heading.focus({ preventScroll: true });
+}
 
 export let invoicePreview = null; // { id, inv, opener }
 
@@ -1149,6 +1200,7 @@ function releasePreviewPdfUrl() {
 /// frame a document, report a failure, or own a blob URL.
 let previewRenderSeq = 0;
 let timelineRenderSeq = 0;
+let receiptsRenderSeq = 0;
 
 /// True while `seq`'s render is still the one the panel wants: the newest render
 /// *and* still the invoice on screen. Both halves are needed -- a close-and-
@@ -1198,14 +1250,16 @@ function isPdfBody(blob, bytes) {
 async function renderPreviewPdf(inv) {
   const host = $('ip-pdf');
   const pdfState = $('ip-pdf-state');
+  const previewActions = $('ip-preview-actions');
   const seq = ++previewRenderSeq;
   host.textContent = '';
+  previewActions.textContent = '';
   releasePreviewPdfUrl();
   pdfState.hidden = false;
   pdfState.textContent = 'Loading invoice PDF…';
   const id = inv.id;
-  const retry = el('button', { type: 'button', cls: 'p-button', text: 'Retry preview', on: { click: () => renderPreviewPdf(inv) } });
-  host.appendChild(retry);
+  const retry = el('button', { type: 'button', cls: 'p-button', text: 'Retry preview', data: { icon: 'history' }, on: { click: () => renderPreviewPdf(inv) } });
+  previewActions.appendChild(retry);
   try {
     const blob = await pdfDeadline(api.getBlob(`/invoices/${seg(id)}/pdf/preview`), 15000, 'The PDF request timed out. Retry preview.');
     if (!previewRenderCurrent(seq, id)) return; // superseded by a newer selection
@@ -1229,9 +1283,11 @@ async function renderPreviewPdf(inv) {
       return;
     }
     previewPdfUrl = url;
-    const fallback = el('a', { text: 'Open PDF', attrs: { href: url, target: '_blank', rel: 'noopener', id: 'ip-open-pdf' } });
+    const fallback = el('a', { cls: 'p-button', text: 'Open PDF', attrs: { href: url, target: '_blank', rel: 'noopener', id: 'ip-open-pdf' } });
+    fallback.prepend(el('i', { cls: 'p-icon--show', attrs: { 'aria-hidden': 'true' } }));
     const viewer = el('div', { cls: 'pdf-viewer', attrs: { id: 'ip-frame', role: 'region', 'aria-label': `Invoice ${inv.number} PDF preview`, title: `Invoice ${inv.number} PDF preview` } });
-    host.replaceChildren(viewer, el('div', { cls: 'pdf-actions' }, [fallback, retry]));
+    previewActions.insertBefore(fallback, retry);
+    host.replaceChildren(viewer);
     const dispose = await renderPdfDocument(viewer, bytes, () => previewRenderCurrent(seq, id));
     if (!previewRenderCurrent(seq, id)) { dispose(); return; }
     releasePdfDocument = dispose;
@@ -1308,6 +1364,32 @@ async function renderTimeline(inv) {
   }
 }
 
+function receiptsRenderCurrent(seq, id) {
+  return seq === receiptsRenderSeq && invoicePreview !== null && invoicePreview.id === id;
+}
+
+/// Render the invoice's expense receipts (names only, from
+/// GET /invoices/{id}/receipts) into the detail page. An empty list hides the
+/// section; a failure hides it too rather than fabricating a name.
+async function renderReceipts(inv) {
+  const section = $('ip-receipts');
+  const list = $('ip-receipts-list');
+  const seq = ++receiptsRenderSeq;
+  list.textContent = '';
+  section.hidden = true;
+  const id = inv.id;
+  try {
+    const data = await api.get(`/invoices/${seg(id)}/receipts`);
+    if (!receiptsRenderCurrent(seq, id)) return;
+    const receipts = (data.receipts || []).filter((receipt) => receipt && receipt.name);
+    if (receipts.length === 0) return;
+    for (const receipt of receipts) list.appendChild(el('li', { text: receipt.name }));
+    section.hidden = false;
+  } catch {
+    // A 403/404 (or network failure) hides the section; it never blocks the page.
+  }
+}
+
 /// `View message`: what was *retained* about an email send -- the recipient, the
 /// subject, the From identity and the transport it went through. The message
 /// body was deliberately never persisted, so the popup presents itself as the
@@ -1356,17 +1438,47 @@ export async function openInvoicePreview(inv, opener) {
   previewTimeline = [];
   const card = $('invoice-preview');
   card.hidden = false;
-  // #349: the detail panel carries no amounts/facts readout beside the
-  // document -- the invoice's identity travels on the framed document's own
-  // accessible name (the iframe title). #354 adds only its frozen subject as a
-  // plain-text subtitle and one sentence about when it was frozen; the region
-  // is still the rendered PDF plus that identity and the history.
+  // #624: the page heading names the invoice the route opened, so a screen
+  // reader identifies the document at a glance.
+  $('ip-title').textContent = `Invoice ${inv.number}`;
+  // #349: the invoice's identity travels on the framed document's own
+  // accessible name (the iframe title). #354 adds its frozen subject as a
+  // plain-text subtitle and one sentence about when it was frozen; #624 adds
+  // the status chip, badges and a small totals/balance readout. The region is
+  // the rendered PDF plus that identity and the history.
   const draft = inv.status === 'draft';
   const superseded = Boolean(inv.superseded_by);
+  // #624: the detail page carries the register's identity facts — the status
+  // chip and the Superseded/Correction badges — and a small totals/balance
+  // readout. All plain text through textContent, never markup.
+  const statusHost = $('ip-status');
+  statusHost.textContent = '';
+  statusHost.appendChild(statusChip(statusLabel(inv.status), isOpenInvoice(inv)));
+  if (inv.superseded_by) {
+    statusHost.appendChild(el('span', {
+      cls: 'inv-imported',
+      attrs: { title: 'Superseded by a correction revision; this document stays as history' },
+    }, [statusChip('Superseded')]));
+  }
+  if (inv.supersedes) {
+    statusHost.appendChild(el('span', {
+      cls: 'inv-imported',
+      attrs: { title: 'Correction revision of the earlier document with the same number' },
+    }, [statusChip('Correction')]));
+  }
+  const summary = $('ip-summary');
+  summary.textContent = '';
+  const summaryRow = (label, value) => {
+    summary.appendChild(el('dt', { text: label }));
+    summary.appendChild(el('dd', { text: value }));
+  };
+  summaryRow('Total', `${inv.currency} ${formatMoney(inv.total_minor)}`);
+  summaryRow('Balance', isOpenInvoice(inv)
+    ? `${inv.currency} ${formatMoney(invBalance(inv))}` : '\u2014');
   // A superseded original is history: only its PDF is offered here. The active
   // correction revision owns delivery and payment.
-  $('ip-send').hidden = superseded;
-  $('ip-mark-sent').hidden = superseded;
+  $('ip-send').hidden = superseded || draft;
+  $('ip-mark-sent').hidden = superseded || draft;
   // `subject` is snapshotted at issue, so an issued invoice shows exactly what
   // was billed while a draft (which has no frozen subject yet) says it still
   // follows the live settings. Both are plain text and never editable here —
@@ -1500,9 +1612,24 @@ export async function openInvoicePreview(inv, opener) {
   // Download still means the *archived* document (#113), which a draft does not
   // have yet, so it stays hidden for a draft while the live render is framed.
   $('ip-download').hidden = inv.status === 'draft';
+  // #624: the lifecycle actions relocated from the register row. Re-render
+  // keeps focus on the same action (an action's own re-render replaces the
+  // buttons under the cursor), so a keyboard user is not dropped to the top.
+  const actionsHost = $('ip-row-actions');
+  const focusedLabel = actionsHost.contains(document.activeElement)
+    ? document.activeElement.textContent
+    : null;
+  actionsHost.textContent = '';
+  for (const button of detailActions(inv)) actionsHost.appendChild(button);
+  if (focusedLabel) {
+    const target = [...actionsHost.querySelectorAll('button')]
+      .find((b) => b.textContent === focusedLabel);
+    if (target && typeof target.focus === 'function') target.focus();
+    else focusInvoiceDetailHeading();
+  }
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   if (!reopening) announce(`Previewing invoice ${inv.number}.`);
-  await Promise.all([renderPreviewPdf(inv), renderTimeline(inv)]);
+  await Promise.all([renderPreviewPdf(inv), renderTimeline(inv), renderReceipts(inv)]);
 }
 
 export function closeInvoicePreview() {
@@ -1512,29 +1639,89 @@ export function closeInvoicePreview() {
   previewTimeline = [];
   releasePreviewPdfUrl();
   $('ip-pdf').textContent = '';
+  $('ip-preview-actions').textContent = '';
   $('ip-pdf-state').hidden = true;
   $('ip-pdf-state').textContent = '';
+  $('ip-title').textContent = 'Invoice document';
   $('ip-subject').textContent = '';
   $('ip-subject').hidden = true;
+  $('ip-status').textContent = '';
+  $('ip-summary').textContent = '';
+  $('ip-row-actions').textContent = '';
   $('ip-document-note').textContent = '';
   $('ip-document-note').hidden = true;
   $('ip-timeline').textContent = '';
   $('ip-timeline-state').hidden = true;
   $('ip-timeline-state').textContent = '';
+  $('ip-receipts').hidden = true;
+  $('ip-receipts-list').textContent = '';
   $('invoice-preview').hidden = true;
   if (opener && document.contains(opener)) opener.focus();
 }
 
-// Open a specific invoice's preview from another view — the Timesheets lock
-// links call this: show the Invoices panel, refresh the register, then
-// preview exactly that invoice. Admin-tier like every invoice surface; the
-// lock links only render for users whose lock index saw the invoice.
+/// Open the dedicated invoice detail sub-page (`/invoices/{id}`): switch to the
+/// Invoices section, push the URL (a push, so the browser Back button returns
+/// to `/invoices`), then fetch and render the invoice document and move focus
+/// to the page heading. `opener` is the register row focus returns to on Back.
+/// Returns false when the Invoices section is unavailable or the load failed.
+export async function openInvoiceDetail(id, opener = null) {
+  const tab = $('tab-invoices');
+  if (!tab || tab.hidden) {
+    setActiveInvoiceDetail(null);
+    return false;
+  }
+  switchTab('tab-invoices');
+  setActiveInvoiceDetail(id);
+  showInvoiceDetailPage();
+  if (window.location.pathname !== `/invoices/${id}`) {
+    history.pushState({ path: `/invoices/${id}` }, '', `/invoices/${id}`);
+  }
+  try {
+    const inv = await api.get(`/invoices/${seg(id)}`);
+    await openInvoicePreview(inv, opener);
+    focusInvoiceDetailHeading();
+    return true;
+  } catch (err) {
+    // Never leave an empty detail page: report the failure and return to the
+    // register, where the rows (and the retry affordance) still are.
+    announce(err.message);
+    closeInvoiceDetail();
+    return false;
+  }
+}
+
+/// Close the detail page and return to the register (`/invoices`). Used by the
+/// "Back to invoices" control and Escape; a delete or a settlement/write-off
+/// that removes the invoice from the active list reaches the same place through
+/// `refreshInvoices`.
+export function closeInvoiceDetail() {
+  const id = invoicePreview ? invoicePreview.id : null;
+  closeInvoicePreview();
+  showInvoiceListPage();
+  setActiveInvoiceDetail(null);
+  if (window.location.pathname !== '/invoices') {
+    history.replaceState({ path: '/invoices' }, '', '/invoices');
+  }
+  // Return focus to the row that opened the detail. It may have been re-rendered
+  // (a payment, a delivery) since it was clicked, so locate it by its stable
+  // invoice id rather than the stale node; fall back to the section tab.
+  const row = id
+    ? document.querySelector(`#invoice-table tbody tr[data-invoice-id="${id}"]`)
+    : null;
+  if (row && typeof row.focus === 'function') row.focus({ preventScroll: true });
+  else {
+    const tab = $('tab-invoices');
+    if (tab && typeof tab.focus === 'function') tab.focus({ preventScroll: true });
+  }
+}
+
+// Open a specific invoice's detail from another view — the Timesheets lock
+// links call this. Admin-tier like every invoice surface; the lock links only
+// render for users whose lock index saw the invoice.
 export async function focusInvoice(id) {
   try {
-    switchTab('tab-invoices');
     await refreshInvoices();
-    const inv = await api.get(`/invoices/${seg(id)}`);
-    await openInvoicePreview(inv, null);
+    await openInvoiceDetail(id);
   } catch (err) {
     announce(err.message);
   }
@@ -1992,7 +2179,7 @@ async function edSaveBody(preview = false) {
     if (ed.epoch !== epoch) return;
     edClose();
     await refreshInvoices();
-    if (preview && saved) await openInvoicePreview(saved, null);
+    if (preview && saved) await openInvoiceDetail(saved.id);
     if (saved && saved.status === 'paid' && !wasPaid) await offerAccountantCopy(saved);
   } catch (err) {
     if (ed.epoch === epoch) showFormError($('ed-error'), err);

@@ -663,6 +663,7 @@
 
         <!-- INVOICES -->
         <section id="panel-invoices" role="tabpanel" aria-labelledby="tab-invoices" tabindex="0" hidden>
+          <div id="invoice-list-page">
           <!-- The creation actions lead the section, the same heading slot the
            Timesheets section gives Track time (#230) and Setup gives
            + Customer (#182). Both open a flow that used to render open at boot:
@@ -700,11 +701,20 @@
                 <nav class="day-nav" aria-label="Change year">
                   <button type="button" id="inv-year-prev" aria-label="Previous year" title="Previous year"><i
                       class="p-icon--chevron-left" aria-hidden="true"></i></button>
-                  <span id="inv-chart-title" class="day-label">Open vs closed by month</span>
+                  <span id="inv-chart-title" class="day-label">Invoice status by month</span>
                   <button type="button" id="inv-year-next" aria-label="Next year" title="Next year"><i
                       class="p-icon--chevron-right" aria-hidden="true"></i></button>
                 </nav>
-                <div id="inv-chart" role="img" aria-label="Monthly open versus closed amounts"></div>
+                <div id="inv-chart" role="img" aria-label="Monthly invoice status amounts"></div>
+                <!-- #623: the four fills are named in text, so the stacked
+                 composition is never read by colour alone. Decorative swatches,
+                 real labels. -->
+                <ul class="inv-legend" role="list" aria-label="Invoice status colours">
+                  <li><span class="inv-legend-swatch draft" aria-hidden="true"></span>Draft</li>
+                  <li><span class="inv-legend-swatch sent" aria-hidden="true"></span>Sent</li>
+                  <li><span class="inv-legend-swatch late" aria-hidden="true"></span>Late</li>
+                  <li><span class="inv-legend-swatch paid" aria-hidden="true"></span>Paid</li>
+                </ul>
                 <!-- One honest line about the numbers: the exchange rate used when
                  currencies are combined, or why they are not. Announced politely
                  the way the rest of the page announces derived state. -->
@@ -795,67 +805,6 @@
               </table>
             </div>
             <p id="invoice-empty" hidden>No invoices yet.</p>
-            <!-- #133/#349: row selection opens the invoice detail view. The preview
-           region shows ONLY the invoice's rendered document -- the live,
-           stage-stamped render from GET /api/invoices/{id}/pdf/preview,
-           fetched with the app's own credentialed request and framed from a
-           client-side blob: URL. The endpoint renders on demand, so a draft has
-           a real preview too (the old "no PDF for a draft" dead end is gone),
-           and the frame is re-rendered -- never cached -- after a send or a
-           payment so the DRAFT/SENT/PAID stamp tracks the invoice. The global
-           X-Frame-Options: DENY stays as it is (no CSP exemption): the blob URL
-           is same-origin by construction, which is what frame-src 'self' blob:
-           already allows. The document is never inserted as markup. The
-           panel carries no facts readout by design (#349): the invoice's
-           identity travels on the framed document's own accessible name, so
-           the region is the PDF plus the history and nothing else. -->
-            <div id="invoice-preview" class="p-card" role="region" aria-label="Invoice document preview" hidden>
-              <div class="p-card__header ip-head">
-                <div class="ip-title-wrap">
-                  <h2 class="ip-title">Invoice document</h2>
-                  <!-- The frozen subject (#354): set from Invoice.subject, which
-                 is snapshotted at issue, so it is shown as plain text and is
-                 never editable here. -->
-                  <p id="ip-subject" class="ip-subject" hidden></p>
-                </div>
-                <button type="button" id="ip-close" class="link secondary">Close preview</button>
-              </div>
-              <!-- One sentence about when the subject/terms are frozen. A draft
-             follows the live template and customer settings; an issued
-             invoice reads its own snapshot. -->
-              <p id="ip-document-note" class="p-form-help-text" hidden></p>
-              <section id="ip-getpaid" role="group" aria-labelledby="ip-getpaid-title" hidden>
-                <h3 id="ip-getpaid-title">Get paid</h3>
-                <dl id="ip-getpaid-facts" class="ip-facts"></dl>
-                <h4 id="ip-getpaid-paytitle" hidden>Payment details for this customer</h4>
-                <dl id="ip-getpaid-pay" class="ip-facts"></dl>
-                <p id="ip-getpaid-instr" class="ip-letter" hidden></p>
-                <div id="ip-getpaid-rails"></div>
-                <p class="p-form-help-text" id="ip-getpaid-none" hidden>No payment details are configured for this
-                  customer yet. Add them on the customer form — the Get-paid panel, the invoice email and the document
-                  then carry them. Nothing here blocks payment: settle offline and record it below.</p>
-                <div id="ip-getpaid-history"></div>
-                <div class="buttons"><button type="button" id="ip-record-payment" class="p-button--positive"
-                    hidden>Record payment</button></div>
-              </section>
-              <div id="ip-pdf" class="ip-pdf" role="region" aria-label="Rendered invoice PDF"></div>
-              <p id="ip-pdf-state" class="p-form-help-text" role="status" aria-live="polite" hidden></p>
-              <div class="buttons" id="ip-actions">
-                <button data-positive="1" type="button" id="ip-download" class="primary">Download PDF</button>
-                <button type="button" id="ip-send" class="secondary">Send email</button>
-                <button type="button" id="ip-mark-sent" class="secondary">Mark as sent</button>
-              </div>
-              <!-- #349: the activity history (Subtask A), rendered newest-first from
-             GET /api/invoices/{id}/timeline. Descriptions, actor names and the
-             email metadata are plain text: they enter the DOM through
-             textContent only. Each timestamp keeps its machine-readable RFC
-             3339 value on <time datetime>. -->
-              <section id="ip-history" class="ip-history" aria-labelledby="ip-history-title">
-                <h3 id="ip-history-title">History</h3>
-                <ol id="ip-timeline" class="ip-timeline"></ol>
-                <p id="ip-timeline-state" class="p-form-help-text" role="status" aria-live="polite" hidden></p>
-              </section>
-            </div>
           </section>
           <details id="advanced-billing" class="advanced-billing">
             <summary>Advanced billing tools: recurring schedules and retainers</summary>
@@ -955,6 +904,80 @@
               </section>
             </div>
           </details>
+          </div>
+          <!-- #624: the invoice detail sub-page (/invoices/{id}). Selecting a
+           register row navigates here; the document, its history, the customer's
+           payment details, the expense receipts and the lifecycle actions all
+           live on this one page instead of the old inline preview region. -->
+          <section id="invoice-detail-page" hidden>
+            <div id="invoice-preview" class="p-card" role="region" aria-labelledby="ip-title">
+              <div class="p-card__header ip-head">
+                <div class="ip-title-wrap">
+                  <h2 class="ip-title" id="ip-title" tabindex="-1">Invoice document</h2>
+                  <!-- The frozen subject (#354): set from Invoice.subject, which
+                 is snapshotted at issue, so it is shown as plain text and is
+                 never editable here. -->
+                  <p id="ip-subject" class="ip-subject" hidden></p>
+                  <div id="ip-status" class="ip-status"></div>
+                </div>
+                <button type="button" id="ip-close" class="link secondary">Back to invoices</button>
+              </div>
+              <div class="ip-body">
+                <div class="ip-preview-col">
+                  <div id="ip-pdf" class="ip-pdf" role="region" aria-label="Rendered invoice PDF"></div>
+                  <p id="ip-pdf-state" class="p-form-help-text" role="status" aria-live="polite" hidden></p>
+                </div>
+                <aside class="ip-side-col" aria-label="Invoice details">
+                  <dl id="ip-summary" class="ip-facts"></dl>
+                  <!-- One sentence about when the subject/terms are frozen. A draft
+                 follows the live template and customer settings; an issued
+                 invoice reads its own snapshot. -->
+                  <p id="ip-document-note" class="p-form-help-text" hidden></p>
+                  <section id="ip-getpaid" role="group" aria-labelledby="ip-getpaid-title" hidden>
+                    <h3 id="ip-getpaid-title">Get paid</h3>
+                    <dl id="ip-getpaid-facts" class="ip-facts"></dl>
+                    <h4 id="ip-getpaid-paytitle" hidden>Payment details for this customer</h4>
+                    <dl id="ip-getpaid-pay" class="ip-facts"></dl>
+                    <p id="ip-getpaid-instr" class="ip-letter" hidden></p>
+                    <div id="ip-getpaid-rails"></div>
+                    <p class="p-form-help-text" id="ip-getpaid-none" hidden>No payment details are configured for this
+                      customer yet. Add them on the customer form — the Get-paid panel, the invoice email and the
+                      document then carry them. Nothing here blocks payment: settle offline and record it below.</p>
+                    <div id="ip-getpaid-history"></div>
+                    <div class="buttons"><button type="button" id="ip-record-payment"
+                        data-positive="1" data-icon="credit-card" hidden>Record payment</button></div>
+                  </section>
+                  <!-- #624: the actions are grouped by role, all one button system. -->
+                  <h4 class="ip-group-title">Document</h4>
+                  <div class="buttons" id="ip-preview-actions"></div>
+                  <div class="buttons" id="ip-document-actions">
+                    <button type="button" id="ip-download" class="p-button" data-icon="file">Download PDF</button>
+                  </div>
+                  <h4 class="ip-group-title">Delivery</h4>
+                  <div class="buttons" id="ip-actions">
+                    <button type="button" id="ip-send" data-positive="1" data-icon="email">Send email</button>
+                    <button type="button" id="ip-mark-sent" class="p-button" data-icon="success">Mark as sent</button>
+                  </div>
+                  <h4 class="ip-group-title">Manage</h4>
+                  <div class="buttons" id="ip-row-actions"></div>
+                </aside>
+              </div>
+              <!-- #349: the activity history (Subtask A), rendered newest-first from
+             GET /api/invoices/{id}/timeline. Descriptions, actor names and the
+             email metadata are plain text: they enter the DOM through
+             textContent only. Each timestamp keeps its machine-readable RFC
+             3339 value on <time datetime>. -->
+              <section id="ip-history" class="ip-history" aria-labelledby="ip-history-title">
+                <h3 id="ip-history-title">History</h3>
+                <ol id="ip-timeline" class="ip-timeline"></ol>
+                <p id="ip-timeline-state" class="p-form-help-text" role="status" aria-live="polite" hidden></p>
+              </section>
+              <section id="ip-receipts" class="ip-history" aria-labelledby="ip-receipts-title" hidden>
+                <h3 id="ip-receipts-title">Expense receipts</h3>
+                <ul id="ip-receipts-list"></ul>
+              </section>
+            </div>
+          </section>
           <!-- #134/#349: the tracked-work wizard is a p-modal dialog, not an inline
            card: `+ Invoice` opens it over the register (iwOpen, web/js/billing.js)
            and every existing id, label, aria-live announcement and the 1-of-3

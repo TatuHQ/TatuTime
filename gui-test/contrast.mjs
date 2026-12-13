@@ -80,6 +80,21 @@ const PAIRS = [
   ['pressed status toggle ink on its tint', '--brand-deep', '--accent-soft', 4.5],
   ['input underline vs input fill (UI)', '--field-rule', '--input-bg', 3.0],
   ['pressed segment indicator vs input fill (UI)', '--accent', '--input-bg', 3.0],
+  // #623: the invoice trends chart stacks four status segments on the card
+  // surface. A chart fill carries meaning, so each one is a UI component and
+  // must clear 3:1 in both themes — a red/green pair that fades into the card
+  // in dark mode is the classic regression here.
+  ['chart segment draft vs surface (UI)', '--muted', '--surface', 3.0],
+  ['chart segment sent vs surface (UI)', '--accent', '--surface', 3.0],
+  ['chart segment late vs surface (UI)', '--danger', '--surface', 3.0],
+  ['chart segment paid vs surface (UI)', '--series-3', '--surface', 3.0],
+  // #623 review: the stack is separated by a 1px rule in the card's surface
+  // colour, so the pairing that actually carries the composition is the
+  // separator against each fill — not merely each fill against the card.
+  ['chart separator vs draft fill (UI)', '--surface', '--muted', 3.0],
+  ['chart separator vs sent fill (UI)', '--surface', '--accent', 3.0],
+  ['chart separator vs late fill (UI)', '--surface', '--danger', 3.0],
+  ['chart separator vs paid fill (UI)', '--surface', '--series-3', 3.0],
 ];
 
 let failures = 0;
