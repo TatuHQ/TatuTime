@@ -698,9 +698,24 @@ button.danger {
 }
 
 button [class*="p-icon--"] {
-   flex: 0 0 1rem;
-   vertical-align: -.15rem;
-   margin-right: .5rem;
+   flex: 0 0 auto;
+   align-self: center;
+   line-height: 0;
+   margin: 0;
+   vertical-align: 0;
+}
+
+/* Every icon-bearing button is one centred flex row. The icon carries no
+   margin of its own; the gap owns the spacing, and the label's line box is
+   collapsed to the icon's 1rem so Firefox and Chromium centre the same box
+   (Firefox otherwise centres the descender-inclusive line box, pushing the
+   label up and the icon down). */
+button[data-icon] {
+   display: inline-flex;
+   align-items: center;
+   justify-content: center;
+   gap: .5rem;
+   line-height: 1rem;
 }
 
 .day-nav button [class*="p-icon--"] {
@@ -2174,8 +2189,8 @@ dialog.p-modal::backdrop {
    margin: .2rem 0 .4rem;
 }
 
-/* Same action rhythm as the auth window: the full-width primary submit
-   (button.primary is already 100%) sits below its secondary companions. */
+/* Same action rhythm as the auth window: the primary submit sits below its
+   secondary companions. */
 #wizard-dialog .dlg-actions {
    margin-top: 1rem;
 }
@@ -2319,7 +2334,8 @@ dialog.p-modal::backdrop {
    display: inline-flex;
    align-items: center;
    justify-content: center;
-   gap: .35rem;
+   gap: .5rem;
+   line-height: 1rem;
    text-align: center;
    box-sizing: border-box;
 }
