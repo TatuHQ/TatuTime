@@ -10,7 +10,7 @@
     "test:contrast": "node contrast.mjs"
   },
   "dependencies": {
-    "jsdom": "31.0.1"
+    "jsdom": "31.3.0"
   },
   "devDependencies": {
     "css-tree": "3.2.1",

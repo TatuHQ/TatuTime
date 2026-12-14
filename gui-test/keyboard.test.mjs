@@ -22,14 +22,18 @@ function setup(narrow = null) {
     const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/' });
     const changes = [];
     const media = {
-        matches: narrow,
+        matches: narrow === true,
         addEventListener: (type, listener) => changes.push(listener),
+        removeEventListener: () => { },
         resize(matches) {
             this.matches = matches;
             changes.forEach((listener) => listener());
         },
     };
-    if (narrow !== null) dom.window.matchMedia = () => media;
+    // jsdom 31.3 evaluates media-query widths against its 1024px viewport,
+    // which matches the app's `width < 1036px` breakpoint and would put the
+    // sidebar in the closed drawer. Default the harness to desktop.
+    dom.window.matchMedia = () => media;
     dom.window.HTMLDialogElement.prototype.showModal = function () {
         this.open = true;
         this.querySelector('[autofocus]')?.focus();
