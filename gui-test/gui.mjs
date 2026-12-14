@@ -23,8 +23,25 @@ const vc = new VirtualConsole();
 vc.on('jsdomError', (e) => console.error('[jsdom error]', e.message));
 vc.on('error', (m) => console.error('[console.error]', m));
 
+// jsdom 31.3 evaluates media queries against its fixed 1024px viewport, which
+// matches the app's `width < 1036px` mobile breakpoint and would put the
+// sidebar in the closed drawer. Pin every harness window to desktop/light.
+function stubMatchMedia(win) {
+  win.matchMedia = (query) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener() { },
+    removeEventListener() { },
+    addListener() { },
+    removeListener() { },
+    dispatchEvent() { return false; },
+  });
+}
+
 const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: BASE + '/', virtualConsole: vc });
 const { window } = dom;
+stubMatchMedia(window);
 
 // jsdom does not implement the native dialog open/close methods. Preserve the
 // reflected `open` state so popup flows can be asserted without changing app code.
@@ -314,6 +331,7 @@ window.document.getElementById('wz-later').dispatchEvent(new window.Event('click
 // Never auto-opens again once a customer exists: boot a second app instance
 // against the same (now non-empty) server.
 const dom2 = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: BASE + '/', virtualConsole: vc });
+stubMatchMedia(dom2.window);
 dom2.window.fetch = window.fetch;
 if (!dom2.window.Element.prototype.scrollIntoView) dom2.window.Element.prototype.scrollIntoView = () => { };
 dom2.window.URL.createObjectURL = () => 'blob:jsdom-stub';
@@ -2950,6 +2968,7 @@ if (recBtn && recBtn.hidden === false) {
 }
 
 const memberDom = new JSDOM(html, { runScripts: 'outside-only', url: BASE + '/' });
+stubMatchMedia(memberDom.window);
 memberDom.window.eval(`${appJs}\nshowAccount({ role: "member", name: "Member" }); initSettingsTabs();`);
 const memberDocument = memberDom.window.document;
 check('members can manage expense categories without admin Settings panels',
