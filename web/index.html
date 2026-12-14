@@ -225,7 +225,7 @@
            page title instead of adding outline structure (Ubuntu guidance:
            one H1 per page, H2s for real sections). -->
           <div class="ts-head">
-            <button data-positive="1" type="button" id="day-add" class="primary" data-icon="plus">Track Time</button>
+            <button data-positive="1" type="button" id="day-add" data-icon="plus">Track Time</button>
             <!-- #232 increment 5: Day | Week | Calendar is the official
              p-tabs__list (the id/sibling order stay put — gui.mjs pins
              #day-add's next sibling). -->
@@ -897,7 +897,7 @@
                 <div id="ret-detail" class="p-card" role="region" aria-label="Retainer history" hidden>
                   <div class="p-card__header ip-head">
                     <h3 id="ret-detail-title">Ledger</h3>
-                    <button type="button" id="ret-detail-close" class="link secondary">Close</button>
+                    <button type="button" id="ret-detail-close" class="link">Close</button>
                   </div>
                   <ul id="ret-history"></ul>
                 </div>
@@ -920,7 +920,7 @@
                   <p id="ip-subject" class="ip-subject" hidden></p>
                   <div id="ip-status" class="ip-status"></div>
                 </div>
-                <button type="button" id="ip-close" class="link secondary">Back to invoices</button>
+                <button type="button" id="ip-close" class="link">Back to invoices</button>
               </div>
               <div class="ip-body">
                 <div class="ip-preview-col">
@@ -1038,8 +1038,8 @@
               </div>
               <footer class="buttons p-modal__footer">
                 <button type="button" id="iw-back" class="secondary" hidden>Back</button>
-                <button data-positive="1" type="button" id="iw-next" class="primary">Next</button>
-                <button type="button" id="iw-save" class="primary" data-positive="1" hidden>Save draft</button>
+                <button data-positive="1" type="button" id="iw-next">Next</button>
+                <button type="button" id="iw-save" data-positive="1" hidden>Save draft</button>
                 <button type="button" id="iw-close" class="secondary">Close</button>
               </footer>
             </div>
@@ -1119,7 +1119,7 @@
                 <p class="p-form-validation__message" id="ed-error" role="alert" hidden></p>
               </div>
               <footer class="buttons p-modal__footer">
-                <button type="button" id="ed-save" class="primary" data-positive="1">Save draft</button>
+                <button type="button" id="ed-save" data-positive="1">Save draft</button>
                 <button type="button" id="ed-preview" class="secondary" data-icon="file">Save &amp; preview</button>
                 <button type="button" id="ed-cancel" class="secondary">Cancel</button>
               </footer>
@@ -1187,11 +1187,11 @@
               <div class="p-form-validation is-error">
                 <p class="p-form-validation__message" id="send-email-notice" role="alert" hidden>Email delivery is not
                   configured, so sending would only be logged. Set up SMTP in Settings, then come back here.</p>
-                <button type="button" class="link secondary" id="send-email-settings">Open Settings</button>
+                <button type="button" class="link" id="send-email-settings">Open Settings</button>
               </div>
               <p class="p-form-help-text" id="send-email-result" role="status" aria-live="polite" hidden></p>
               <footer class="buttons p-modal__footer">
-                <button type="button" id="send-email-send" class="primary" data-positive="1">Send</button>
+                <button type="button" id="send-email-send" data-positive="1">Send</button>
                 <button type="button" class="secondary" id="send-email-close">Cancel</button>
               </footer>
             </div>
@@ -1202,7 +1202,7 @@
         <section id="panel-expenses" role="tabpanel" aria-labelledby="tab-expenses" tabindex="0" hidden>
           <div class="ts-head">
             <div class="hierarchy-actions" role="group" aria-label="Expense actions">
-              <button type="button" id="expense-new" class="primary" data-icon="plus" data-positive="1">Expense</button>
+              <button type="button" id="expense-new" data-icon="plus" data-positive="1">Expense</button>
             </div>
           </div>
           <div class="p-card">
@@ -1338,7 +1338,7 @@
                 <div class="p-form-validation is-error">
                   <p class="p-form-validation__message" id="expense-category-error" role="alert" hidden></p>
                 </div>
-                <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" class="primary">Add
+                <footer class="buttons p-modal__footer"><button data-positive="1" type="submit">Add
                     category</button><button type="button" id="expense-category-cancel"
                     class="secondary">Cancel</button></footer>
               </form>
@@ -2344,7 +2344,7 @@
       </label>
       <footer class="p-modal__footer">
         <button id="dlg-cancel" class="secondary" type="button">Cancel</button>
-        <button data-positive="1" id="dlg-ok" class="primary" type="button">OK</button>
+        <button data-positive="1" id="dlg-ok" type="button">OK</button>
       </footer>
     </div>
   </dialog>
