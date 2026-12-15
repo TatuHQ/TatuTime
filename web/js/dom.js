@@ -42,7 +42,7 @@ export function el(tag, opts = {}, children = []) {
     for (const button of node.querySelectorAll('button[data-icon]')) {
       const label = button.textContent.trim();
       const id = `action-tooltip-${++actionTooltipSequence}`;
-      button.classList.add('icon-action', 'p-tooltip--top-center');
+      button.classList.add('btn-icon', 'p-tooltip--top-center');
       button.setAttribute('aria-label', label);
       button.setAttribute('aria-describedby', id);
       if (!button.title) button.title = label;
@@ -82,7 +82,10 @@ export function decorateUbuntuButton(button) {
   // can no longer invent a glyph. Decoration is now a pure function of the two
   // explicit attributes.
   const positive = button.dataset.positive === '1';
-  if (!button.classList.contains('link') && !button.classList.contains('danger')) {
+  // #633: the canonical shape classes carry their own skin, so like `link`
+  // and `danger` they keep the neutral `p-button` class off.
+  if (!button.classList.contains('link') && !button.classList.contains('danger')
+      && !button.classList.contains('btn-danger')) {
     button.classList.add(positive ? 'p-button--positive' : 'p-button');
   }
   if (button.querySelector('[class*="p-icon--"]')) return;

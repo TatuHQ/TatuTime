@@ -57,6 +57,13 @@ must not redesign the UI; put the fix in its own PR with a regression test.
 - Buttons state their intent: `data-positive="1"` for the primary action and
   `data-icon="…"` for a glyph. `decorateUbuntuButton` adds the Vanilla classes;
   do not hand-add `p-button--positive` to a new button.
+- State the shape with the canonical class layer (#633), not a new
+  context-locked descendant rule: `.btn-block` (full-width page action),
+  `.btn-icon` (the compact 44px icon button `iconActionsCell` applies),
+  `.btn-secondary` (the one cancel/close skin dialog dismiss buttons wear) and
+  `.btn-danger` (the outlined destructive). `decorateUbuntuButton` keeps the
+  neutral `p-button` class off `.btn-danger` exactly as it does for
+  `link`/`danger`.
 - Reuse the row/table helpers: `rowAction`, `iconActionsCell`, `statusChip`,
   `fillSelect`. They exist because the same markup was copied five ways.
 - Ids are a test contract. Renaming one requires updating the jsdom and

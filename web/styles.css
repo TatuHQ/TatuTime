@@ -630,6 +630,49 @@ button.danger {
    font-weight: 500;
 }
 
+/* #633: the canonical button shape layer. Four reusable shape classes so a
+   view states the shape it needs instead of adding another context-locked
+   descendant rule:
+   - `.btn-block` — a full-width page action (the `#auth-submit` width).
+   - `.btn-icon` — the compact 44px icon button; the former context-locked
+     `.icon-action` renamed verbatim (same declarations, same 44px box).
+   - `.btn-secondary` — the one cancel/close skin; reproduces the `secondary`
+     skin (surface fill, ink text, `--line` border) declaration-for-declaration
+     so the dialog dismiss buttons that already wore it render identically.
+   - `.btn-danger` — the outlined destructive: the skin the invoice preview's
+     danger pair wore via `.ip-side-col button.danger` (now retired), lifted
+     out of that descendant rule. It is NOT the solid Vanilla
+     `p-button--negative` fill — migrating that button would be a visual
+     change, so it keeps its class until a design PR decides the destructive
+     taxonomy (#633 item 1). */
+.btn-block {
+   width: 100%;
+}
+
+button.btn-secondary {
+   background: var(--surface);
+   color: var(--fg);
+   border-color: var(--line);
+}
+
+button.btn-secondary:hover {
+   background: var(--row-alt);
+}
+
+button.btn-danger {
+   background: var(--surface);
+   border: 1.5px solid var(--danger);
+   color: var(--danger);
+   padding: .35rem .5rem;
+   border-radius: 0;
+   font-weight: 400;
+   text-decoration: none;
+}
+
+button.btn-danger:hover {
+   background: var(--row-alt);
+}
+
 .bar {
    display: flex;
    gap: .6rem;
@@ -850,7 +893,7 @@ td[data-icon-actions="1"] {
    text-overflow: clip;
 }
 
-button.icon-action {
+button.btn-icon {
    display: inline-flex;
    align-items: center;
    justify-content: center;
@@ -864,14 +907,14 @@ button.icon-action {
    text-decoration: none;
 }
 
-button.icon-action>[class*="p-icon--"] {
+button.btn-icon>[class*="p-icon--"] {
    margin: 0;
    width: 20px;
    height: 20px;
    flex-basis: 20px;
 }
 
-button.icon-action.is-tooltip-dismissed>.p-tooltip__message {
+button.btn-icon.is-tooltip-dismissed>.p-tooltip__message {
    display: none;
 }
 
@@ -906,7 +949,7 @@ button.icon-action.is-tooltip-dismissed>.p-tooltip__message {
 /* Icon tooltips point at the button they describe: `top-center` centres both
    the bubble and its arrow on the icon. Long action labels wrap inside a
    bounded bubble instead of running off the register. */
-button.icon-action>.p-tooltip__message {
+button.btn-icon>.p-tooltip__message {
    width: max-content;
    max-width: 16rem;
    white-space: normal;
@@ -1091,13 +1134,20 @@ body:has(> #admin-wizard[open])>.app {
 }
 
 /* #145-alignment: the page-level "+" buttons share one size and sit at the
-   right end of their header row (min-width fits the longest label). */
+   right end of their header row (min-width fits the longest label).
+   #633 item 5: `#mobile-primary` joins the rule — on the phone shell its
+   width is already the full action bar (`.mobile-actions>button`), so the
+   11.5rem floor never binds and the rendered size is unchanged. The four
+   desktop create buttons still outside it (`#invoice-new`, `#manual-new`,
+   `#import-new`, `#category-new`) render narrower than 11.5rem today, so
+   adding them is a visible width change and ships with the #633 visual PR. */
 #day-add,
 #customer-new,
 #project-new,
 #task-new,
 #expense-new,
-#user-new {
+#user-new,
+#mobile-primary {
    display: inline-flex;
    align-items: center;
    justify-content: center;
@@ -2345,23 +2395,10 @@ dialog.p-modal::backdrop {
    grid-template-columns: minmax(0, 1fr);
 }
 
-.ip-side-col button.danger {
-   background: var(--surface);
-   border: 1.5px solid var(--danger);
-   color: var(--danger);
-   padding: .35rem .5rem;
-   border-radius: 0;
-   font-weight: 400;
-   text-decoration: none;
-}
-
-.ip-side-col button.danger:hover {
-   background: var(--row-alt);
-}
-
 /* The destructive pair sits alone at the bottom of Manage, never in a shared
-   row with a routine action. */
-.ip-side-col #ip-row-actions button.danger {
+   row with a routine action. Its outlined skin is the canonical
+   `button.btn-danger` above (#633 lifted it out of this descendant rule). */
+.ip-side-col #ip-row-actions .btn-danger {
    grid-column: 1 / -1;
 }
 
@@ -3098,7 +3135,7 @@ caption {
 }
 
 /* The invoice actions are the shared 44px icon buttons now: their margin and
-   padding come from `.icon-action`/`.row-actions`, so the old compact
+   padding come from `.btn-icon`/`.row-actions`, so the old compact
    text-button override (margin .1rem, padding .2rem .35rem) is retired. It
    added 1.6px around every icon and made the six-action row wrap early. */
 /* #349: the wizard is a p-modal dialog; it follows the app's per-dialog width

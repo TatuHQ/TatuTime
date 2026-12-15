@@ -105,7 +105,7 @@ test('icon actions retain accessible names, official tooltips and keyboard dismi
     const buttons = [...document.querySelectorAll('#user-table td[data-icon-actions="1"] button')];
     assert.deepEqual(buttons.map(button => button.getAttribute('aria-label')), ['Edit', 'Deactivate', 'Change password', 'Delete']);
     for (const button of buttons) {
-        assert.ok(button.classList.contains('icon-action'));
+        assert.ok(button.classList.contains('btn-icon'));
         assert.ok(button.classList.contains('p-tooltip--top-center'));
         assert.ok(button.title);
         assert.ok(button.querySelector(`i.p-icon--${button.dataset.icon}[aria-hidden="true"]`));
@@ -127,7 +127,7 @@ test('icon actions retain accessible names, official tooltips and keyboard dismi
     assert.equal(document.querySelector('#tab-invoices i').className, 'p-icon--credit-card');
     assert.equal(document.querySelector('#tab-expenses i').className, 'p-icon--gift');
     const css = readFileSync(new URL('../web/styles.css', import.meta.url), 'utf8');
-    assert.match(css, /button\.icon-action\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/);
+    assert.match(css, /button\.btn-icon\s*\{[^}]*min-width:\s*44px;[^}]*min-height:\s*44px;/);
     const vendor = readFileSync(new URL('../web/vendor/ubuntu/components.css', import.meta.url), 'utf8');
     for (const token of ['.p-icon--credit-card', '.p-icon--gift', '.p-icon--email', '.p-icon--show', '.p-tooltip__message']) assert.ok(vendor.includes(token));
     dom.window.close();

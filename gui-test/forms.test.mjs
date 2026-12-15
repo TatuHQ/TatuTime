@@ -272,7 +272,8 @@ test('decoration is attribute-only and every rendered button states what it need
             `${label(button)} must not gain an icon without data-icon`);
         assert.equal(clone.classList.contains('p-button--positive'), false,
             `${label(button)} must not become positive without data-positive`);
-        if (!clone.classList.contains('link') && !clone.classList.contains('danger')) {
+        if (!clone.classList.contains('link') && !clone.classList.contains('danger')
+            && !clone.classList.contains('btn-danger')) {
             assert.ok(clone.classList.contains('p-button'), `${label(button)} still gets the neutral skin`);
         }
     }
