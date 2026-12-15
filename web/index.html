@@ -1144,10 +1144,10 @@
               </footer>
             </div>
           </dialog>
-          <!-- Invoice email recipients (#139 follow-up). Opened by BOTH delivery
-           entry points -- `#ip-send` in the detail panel and the register's
-           Email row action -- so the admin chooses who receives the invoice
-           before anything is sent. The candidates are the customer's on-file
+          <!-- Invoice email recipients (#139 follow-up). Opened by the detail
+           panel's `#ip-send` control (#628: the single delivery entry point)
+           so the admin chooses who receives the invoice before anything is
+           sent. The candidates are the customer's on-file
            addresses (the flagged billing contact first, checked by default),
            the admin may tick more than one, and an address that is not on file
            can be typed in. Sending posts the explicit list, or omits the body
