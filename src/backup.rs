@@ -11,10 +11,14 @@
 //! company-named file. Its files sit at the archive root, so restoring is
 //! "extract into the data directory" — no manifest and no encryption (yet).
 //!
-//! Refusals protect against data loss: the live server's write lock must be
-//! free, and restoring over a non-empty data dir needs `--force`. A backup
-//! containing `secrets.bin` prints a reminder to supply the original vault key,
-//! because without it the Settings tab will be unreadable after restore.
+//! Refusals protect against data loss: a restore refuses while the live
+//! server holds its process-lifetime `.server.lock` (and the store's write
+//! lock must be free), and restoring over a non-empty data dir needs
+//! `--force`. A restore publishes as one atomic tree swap (#613): the restored
+//! data dir is exactly the archive — never a mix of old and new state. A
+//! backup containing `secrets.bin` prints a reminder to supply the original
+//! vault key, because without it the Settings tab will be unreadable after
+//! restore.
 
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -48,6 +52,11 @@ pub enum BackupError {
         "the server holds the data-dir write lock — stop it (or scale down) before backup/restore"
     )]
     Locked,
+    #[error(
+        "another tatu-time server is running against this data dir (its .server.lock is held) — \
+         stop it (or scale down) before restore"
+    )]
+    ServerRunning,
     #[error("destination is not empty; pass --force to overwrite")]
     NotEmpty,
     #[error("archive integrity check failed: {0}")]
@@ -189,21 +198,63 @@ pub fn create(root: &Path, out: &Path) -> Result<usize, BackupError> {
 /// notes (vault reminder etc.).
 ///
 /// Streaming (review D5): the manifest must be the FIRST entry; each body is
-/// copied into a staging folder while hashing, verified against the manifest,
-/// then moved into place — memory stays O(1) per file.
+/// copied into a staging folder while hashing, verified against the manifest —
+/// memory stays O(1) per file.
+///
+/// Publishing is one atomic tree swap (#613): the verified staging folder is
+/// a **sibling** of the target; on success the old target is renamed aside,
+/// the staging folder is renamed into its place, and the old tree is removed.
+/// Any failure before the swap leaves the target untouched, and a failure
+/// between the two renames rolls the old tree back into place. A restore is
+/// therefore all-or-nothing: the restored data dir is exactly the archive
+/// (`--force` included — files absent from the archive do not survive), never
+/// a mixed union of old and new state a crash could leave half-published.
+///
+/// Refusals: the server holds `<data>/.server.lock` for its whole process
+/// lifetime, and the restore refuses while that lock is taken — the old code
+/// only took the short-lived store write lock, which a live server acquires
+/// and releases around every write, so a restore could slip between two of
+/// its writes and mutate its data dir. The store's write lock
+/// (`.tatutime.lock`) is still taken as well: it refuses a write in flight
+/// and blocks new ones for the duration (the lock file rides along when the
+/// target is renamed aside; the held handle keeps it valid until we are
+/// done).
 pub fn restore(in_path: &Path, target: &Path, force: bool) -> Result<Vec<String>, BackupError> {
     if target.exists() && !force && std::fs::read_dir(target)?.next().is_some() {
         return Err(BackupError::NotEmpty);
     }
-    // Never unpack under a live server: take the same lock `create` uses.
-    let _lock = if target.exists() {
-        Some(acquire_lock(target)?)
-    } else {
-        None
+    // Staging and the old tree's aside are siblings of the target: a rename
+    // is atomic within one filesystem, and the swap renames the whole staging
+    // folder into the target's place — which only works while the target is
+    // not its own ancestor.
+    let Some(name) = target.file_name() else {
+        return Err(BackupError::Io(format!(
+            "cannot restore into {}: the target has no directory name to stage beside",
+            target.display()
+        )));
     };
+    let parent = target
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let staging = parent.join(format!(".{}.restoring", name.to_string_lossy()));
+    let aside = parent.join(format!(".{}.restoring.old", name.to_string_lossy()));
+
+    let target_existed = target.exists();
     std::fs::create_dir_all(target)?;
-    let staging = target.join(".restoring");
-    let _ = std::fs::remove_dir_all(&staging); // stale leftovers from a crash
+    // Never unpack under a live server: refuse while the process-lifetime
+    // `.server.lock` is held. The handle is released when this function
+    // returns; the lock file itself stays (the server owns it).
+    let _server = crate::acquire_server_lock(target).map_err(|_| BackupError::ServerRunning)?;
+    // Keep the store's write lock too: refuse a write in flight, block new
+    // ones for the duration (#18 seam; the server is already refused above,
+    // this is belt-and-braces against any other lock holder).
+    let _lock = acquire_lock(target)?;
+
+    // Stale leftovers from a crashed run: both are transient machinery this
+    // function owns, and their contents were destined for removal anyway.
+    let _ = std::fs::remove_dir_all(&staging);
+    let _ = std::fs::remove_dir_all(&aside);
     std::fs::create_dir_all(&staging)?;
 
     let src = std::fs::File::open(in_path)?;
@@ -271,19 +322,31 @@ pub fn restore(in_path: &Path, target: &Path, force: bool) -> Result<Vec<String>
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_dir_all(&staging);
+        if !target_existed {
+            // The data dir did not exist before: leave nothing behind.
+            abandon_fresh_target(target);
+        }
         return Err(e);
     }
 
-    // 3) publish verified files
-    for entry in &manifest.files {
-        let from = staging.join(&entry.path);
-        let to = target.join(&entry.path);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
+    // 3) publish: one atomic swap of the whole tree (#613). The old code
+    // renamed files one at a time with no rollback, so a crash, ENOSPC or
+    // permission error mid-publish left a plausible-but-mixed data dir the
+    // server would boot and serve — and files absent from the archive
+    // survived even with `--force`.
+    if let Err(e) = publish_swap(target, &staging, &aside) {
+        // The old tree is either untouched (first rename failed) or parked
+        // in `aside` (rollback failed too); the staging folder is always
+        // ours to remove.
+        let _ = std::fs::remove_dir_all(&staging);
+        if !target_existed {
+            // The data dir did not exist before: leave nothing behind. A
+            // failed swap of a fresh target can only have parked this run's
+            // own empty directory in `aside`; the next restore clears it.
+            abandon_fresh_target(target);
         }
-        std::fs::rename(&from, &to)?;
+        return Err(e);
     }
-    let _ = std::fs::remove_dir_all(&staging);
 
     // Operator nudge: a vault store without its key is unreadable on boot.
     let key_present = std::env::var("TATU_SECRET_KEY")
@@ -298,6 +361,58 @@ pub fn restore(in_path: &Path, target: &Path, force: bool) -> Result<Vec<String>
         );
     }
     Ok(notes)
+}
+
+/// Publish a verified restore as one atomic tree swap (#613): rename the
+/// current `target` aside, rename the verified `staging` folder into its
+/// place, then remove the old tree. Both renames live in the same parent
+/// directory (the same filesystem), so the published data dir is either the
+/// old one or the new one — never a mix.
+///
+/// If the second rename fails, the old tree — still intact in `aside` — is
+/// renamed back into place before the error is reported, so a failed publish
+/// leaves `target` untouched. A failure to remove the old tree afterwards is
+/// not fatal (the new tree is already in place and correct); it is logged,
+/// and the next restore clears the leftover.
+fn publish_swap(target: &Path, staging: &Path, aside: &Path) -> Result<(), BackupError> {
+    std::fs::rename(target, aside)?;
+    if let Err(e) = std::fs::rename(staging, target) {
+        // The old tree is still on disk in `aside`: put it back so the
+        // target survives the failed publish untouched.
+        return match std::fs::rename(aside, target) {
+            Ok(()) => Err(BackupError::Io(e.to_string())),
+            Err(rollback) => Err(BackupError::Io(format!(
+                "{e}; the rollback failed too ({rollback}): the previous data dir \
+                 is parked at {}",
+                aside.display()
+            ))),
+        };
+    }
+    match std::fs::remove_dir_all(aside) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                path = %aside.display(),
+                "restore published, but the previous data tree could not be removed \
+                 (a leftover dot-folder; the next restore clears it)"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// A restore that failed before publishing must leave the target untouched —
+/// including when the data dir did not exist yet and this run created it (the
+/// lock acquisition leaves `.server.lock` and `.tatutime.lock` behind). This
+/// removes exactly what the run itself created. Best-effort and conservative:
+/// `remove_dir` fails unless the directory is empty, so a tree a concurrent
+/// process started filling survives untouched, and a `ServerRunning` refusal
+/// (which means someone else holds the lock) never reaches this path.
+fn abandon_fresh_target(target: &Path) {
+    let _ = std::fs::remove_file(target.join(".server.lock"));
+    let _ = std::fs::remove_file(target.join(".tatutime.lock"));
+    let _ = std::fs::remove_dir(target);
 }
 
 /// One streamed archive entry: name + seekable body cursor.
@@ -1146,6 +1261,223 @@ mod tests {
         ));
         assert!(restore(&archive, dst.path(), true).is_ok());
         let _ = std::fs::remove_file(&archive);
+    }
+
+    /// #613: the restored target is exactly the archive. `--force` used to
+    /// union the old and new state (files absent from the archive survived),
+    /// and a crash mid-publish could leave a mixed tree; the atomic swap makes
+    /// both impossible, and no staging/aside folder is left beside the target.
+    #[test]
+    fn force_restore_replaces_the_target_exactly() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("out.tar.gz");
+        create(src.path(), &archive).unwrap();
+
+        // Target that holds the archive's files plus stale ones the archive
+        // does not carry.
+        let dst = hold.path().join("data");
+        std::fs::create_dir_all(dst.join("stale-dir")).unwrap();
+        std::fs::write(dst.join("stale.json"), b"not in the archive").unwrap();
+        std::fs::write(dst.join("stale-dir/old.json"), b"old").unwrap();
+        std::fs::write(dst.join("users.json"), b"stale users").unwrap();
+
+        restore(&archive, &dst, true).unwrap();
+
+        assert_eq!(
+            std::fs::read(dst.join("users.json")).unwrap(),
+            b"[{\"id\":\"a\"}]"
+        );
+        assert!(
+            !dst.join("stale.json").exists(),
+            "a file absent from the archive does not survive --force"
+        );
+        assert!(
+            !dst.join("stale-dir").exists(),
+            "a stale folder absent from the archive does not survive --force"
+        );
+        assert!(dst.join("invoices/INV-1.json").is_file());
+        assert!(dst.join("config.json").is_file());
+        // No stray transient machinery beside the target.
+        assert!(
+            !hold.path().join(".data.restoring").exists()
+                && !hold.path().join(".data.restoring.old").exists(),
+            "staging and the old tree are gone after a successful swap"
+        );
+    }
+
+    /// #613: the server holds `.server.lock` for its whole process lifetime.
+    /// While that lock is taken the restore must refuse — the old code only
+    /// took the short-lived store write lock, which a live server releases
+    /// between writes, so it could mutate a live data dir. The refusal leaves
+    /// the target untouched; once the server stops, the restore proceeds.
+    #[test]
+    fn restore_refuses_while_the_server_lock_is_held() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("out.tar.gz");
+        create(src.path(), &archive).unwrap();
+
+        let dst = hold.path().join("data");
+        seed_data(&dst);
+        let server = crate::acquire_server_lock(&dst).expect("server lock");
+        let before: Vec<String> = walk(&dst)
+            .unwrap()
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect();
+
+        let err = restore(&archive, &dst, true).unwrap_err();
+        assert!(
+            matches!(err, BackupError::ServerRunning),
+            "unexpected error: {err}"
+        );
+        let after: Vec<String> = walk(&dst)
+            .unwrap()
+            .into_iter()
+            .map(|(rel, _)| rel)
+            .collect();
+        assert_eq!(before, after, "the refused restore touched nothing");
+        assert!(
+            !hold.path().join(".data.restoring").exists(),
+            "no staging folder is left behind by a refusal"
+        );
+        drop(server);
+
+        // The server stopped: the same restore now succeeds.
+        restore(&archive, &dst, true).unwrap();
+        assert_eq!(
+            std::fs::read(dst.join("users.json")).unwrap(),
+            b"[{\"id\":\"a\"}]"
+        );
+    }
+
+    /// #613: verification happens entirely inside the staging folder — a
+    /// corrupt archive fails before anything is published. The target keeps
+    /// its own bytes and no stray staging folder remains.
+    #[test]
+    fn a_corrupt_archive_leaves_the_target_untouched() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("out.tar.gz");
+        create(src.path(), &archive).unwrap();
+        // Tamper with a payload byte so a sha256 check fails mid-verify.
+        let bytes = std::fs::read(&archive).unwrap();
+        let mut plain = Vec::new();
+        GzDecoder::new(bytes.as_slice())
+            .read_to_end(&mut plain)
+            .unwrap();
+        let pos = plain
+            .windows(b"\"total\":99".len())
+            .position(|w| w == b"\"total\":99")
+            .unwrap();
+        plain[pos + 9] = b'8';
+        let mut enc = std::io::Cursor::new(Vec::new());
+        {
+            let mut g = GzEncoder::new(&mut enc, Compression::default());
+            g.write_all(&plain).unwrap();
+        }
+        std::fs::write(&archive, enc.into_inner()).unwrap();
+
+        let dst = hold.path().join("data");
+        seed_data(&dst);
+        let before = std::fs::read(dst.join("invoices/INV-1.json")).unwrap();
+
+        assert!(matches!(
+            restore(&archive, &dst, true),
+            Err(BackupError::Corrupt(_))
+        ));
+        assert_eq!(
+            std::fs::read(dst.join("invoices/INV-1.json")).unwrap(),
+            before,
+            "the target keeps its own bytes when verification fails"
+        );
+        assert!(
+            !hold.path().join(".data.restoring").exists(),
+            "the staging folder is removed on failure"
+        );
+    }
+
+    /// #613: a restore of a data dir that does not exist yet leaves nothing
+    /// behind when verification fails — no empty directory, no lock files the
+    /// run created, no stray staging folder.
+    #[test]
+    fn a_failed_restore_of_a_missing_target_leaves_nothing_behind() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("out.tar.gz");
+        create(src.path(), &archive).unwrap();
+        // Flip a payload byte so the sha256 check fails mid-verify.
+        let bytes = std::fs::read(&archive).unwrap();
+        let mut plain = Vec::new();
+        GzDecoder::new(bytes.as_slice())
+            .read_to_end(&mut plain)
+            .unwrap();
+        let pos = plain
+            .windows(b"\"total\":99".len())
+            .position(|w| w == b"\"total\":99")
+            .unwrap();
+        plain[pos + 9] = b'8';
+        let mut enc = std::io::Cursor::new(Vec::new());
+        {
+            let mut g = GzEncoder::new(&mut enc, Compression::default());
+            g.write_all(&plain).unwrap();
+        }
+        let tampered = hold.path().join("tampered.tar.gz");
+        std::fs::write(&tampered, enc.into_inner()).unwrap();
+
+        let dst = hold.path().join("fresh");
+        assert!(!dst.exists());
+        assert!(matches!(
+            restore(&tampered, &dst, false),
+            Err(BackupError::Corrupt(_))
+        ));
+        assert!(
+            !dst.exists(),
+            "a failed restore of a missing target leaves nothing behind"
+        );
+        assert!(
+            !hold.path().join(".fresh.restoring").exists(),
+            "no stray staging folder"
+        );
+
+        // The untouched path still works: a clean archive restores into the
+        // missing dir.
+        restore(&archive, &dst, false).unwrap();
+        assert!(dst.join("users.json").is_file());
+    }
+
+    /// #613: a publish that cannot start (here: a stale `aside` the rename
+    /// cannot replace) fails with the target untouched — the swap is
+    /// all-or-nothing, never half-applied.
+    #[test]
+    fn a_failed_publish_swap_leaves_the_target_untouched() {
+        let hold = tempfile::tempdir().unwrap();
+        let target = hold.path().join("data");
+        let staging = hold.path().join(".data.restoring");
+        let aside = hold.path().join(".data.restoring.old");
+        std::fs::create_dir_all(target.join("keep")).unwrap();
+        std::fs::write(target.join("keep/old.json"), b"old").unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("new.json"), b"new").unwrap();
+        // A stale, non-empty `aside` makes the first rename fail (ENOTEMPTY).
+        std::fs::create_dir_all(aside.join("stale")).unwrap();
+
+        let err = publish_swap(&target, &staging, &aside).unwrap_err();
+        assert!(matches!(err, BackupError::Io(_)), "unexpected: {err}");
+        assert!(
+            target.join("keep/old.json").is_file(),
+            "the target was never touched"
+        );
+        assert!(
+            staging.join("new.json").is_file(),
+            "staging survives for the caller to clean up"
+        );
+        assert!(aside.join("stale").is_file() || aside.join("stale").is_dir());
     }
 
     #[test]
