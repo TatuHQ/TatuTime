@@ -576,8 +576,8 @@ h2 {
    the vendored Vanilla base (web/vendor/ubuntu/components.css — `vf-b-forms`
    and the button family). The hand-rolled duplicates retired here; the app
    keeps the visible focus ring (the contrast audit reads this sheet) and the
-   link/danger affordances. Unconverted `.secondary` buttons keep their existing
-   skin until their own increment. */
+   link/danger affordances. The legacy `.secondary` skin is retired (#633
+   item 3): `.btn-secondary` below is the single secondary skin. */
 button {
    font: inherit;
    cursor: pointer;
@@ -600,16 +600,6 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
    outline-color: var(--focus);
-}
-
-button.secondary {
-   background: var(--surface);
-   color: var(--fg);
-   border-color: var(--line);
-}
-
-button.secondary:hover {
-   background: var(--row-alt);
 }
 
 button.link {
@@ -1456,7 +1446,7 @@ body:has(> #admin-wizard[open])>.app {
    gap: .55rem .75rem;
 }
 
-.copy-bar .secondary {
+.copy-bar .btn-secondary {
    align-self: center;
    flex: 0 0 auto;
 }
@@ -2249,14 +2239,9 @@ dialog.p-modal::backdrop {
    margin: .2rem 0 .4rem;
 }
 
-/* Same action rhythm as the auth window: the primary submit sits below its
-   secondary companions. */
+/* The wizard action row sits a touch below the last step's content. */
 #wizard-dialog .dlg-actions {
    margin-top: 1rem;
-}
-
-#wizard-dialog .dlg-actions .secondary {
-   flex: 1 1 0;
 }
 
 .tab-sep {
@@ -3854,7 +3839,7 @@ html[data-advanced-billing="off"] #advanced-billing {
       text-align: center;
    }
 
-   .copy-bar .secondary {
+   .copy-bar .btn-secondary {
       margin-inline: auto;
    }
 
