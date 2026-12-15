@@ -175,6 +175,8 @@ pub fn build_router(state: AppState) -> Router {
         // members see their own work via /reports/summary, not margins.
         .route("/reports/profitability", get(api::profitability))
         .route("/reports/budgets", get(api::budget_report))
+        // Receivables aging (#637): admin tier like the invoice aggregates.
+        .route("/reports/receivables", get(api::receivables_report))
         .route(
             "/invoices",
             get(api::list_invoices).post(api::create_invoice),

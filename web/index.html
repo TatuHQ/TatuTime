@@ -613,11 +613,11 @@
           <div class="p-card">
             <div class="p-card__header">
               <form id="report-form" class="filter-row report-filter-row">
-                <div class="filter-field">
+                <div class="filter-field" id="report-from-field">
                   <label for="report-from">From</label>
                   <input type="date" id="report-from" required>
                 </div>
-                <div class="filter-field">
+                <div class="filter-field" id="report-to-field">
                   <label for="report-to">To</label>
                   <input type="date" id="report-to" required>
                 </div>
@@ -657,6 +657,26 @@
                 </table>
               </div>
               <p id="report-empty" class="p-form-help-text" hidden></p>
+            </div>
+          </section>
+          <!-- Receivables (#637): the open-invoice drill-down under the aging
+               matrix. Hidden by default — runReportBody hides it before every
+               render, so only the receivables report ever shows it. -->
+          <section id="report-invoices-section" class="report-section" aria-labelledby="report-invoices-title" hidden>
+            <div class="p-card">
+              <div class="p-card__header report-card-head">
+                <h2 id="report-invoices-title">Open invoices</h2>
+              </div>
+              <div class="table-scroll">
+                <table id="report-invoices-table">
+                  <caption class="sr-only">Open invoices behind the receivables report</caption>
+                  <thead>
+                    <tr id="report-invoices-head"></tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <p id="report-invoices-empty" hidden>No open invoices.</p>
             </div>
           </section>
         </section>

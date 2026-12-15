@@ -938,6 +938,780 @@ pub fn invoice_csv(invoices: &[crate::domain::Invoice], customers: &[Customer]) 
     out
 }
 
+// ------------------------------------------------------------- receivables --
+
+/// The aging bucket an open invoice's balance falls into, measured from its
+/// due date to the report date (#637). An invoice without a due date never
+/// ages, so it keeps its own bucket instead of silently joining one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum ReceivablesBucket {
+    /// No due date on the document: listed separately, never aged.
+    #[serde(rename = "undated")]
+    Undated,
+    /// Due today or later: outstanding, but not late yet.
+    #[serde(rename = "not_due")]
+    NotDue,
+    /// 1–30 days past due.
+    #[serde(rename = "d1_30")]
+    D1To30,
+    /// 31–60 days past due.
+    #[serde(rename = "d31_60")]
+    D31To60,
+    /// 61–90 days past due.
+    #[serde(rename = "d61_90")]
+    D61To90,
+    /// More than 90 days past due.
+    #[serde(rename = "d90_plus")]
+    D90Plus,
+}
+
+/// The bucket and the day count behind it for one due date. `days_overdue` is
+/// `None` exactly when `due` is `None`; it may be negative (the due date is
+/// still ahead), and `<= 0` never counts as late.
+fn receivables_bucket(
+    due: Option<CivilDate>,
+    today: CivilDate,
+) -> (ReceivablesBucket, Option<i64>) {
+    let Some(due) = due else {
+        return (ReceivablesBucket::Undated, None);
+    };
+    let days = (today - due).num_days();
+    let bucket = if days <= 0 {
+        ReceivablesBucket::NotDue
+    } else if days <= 30 {
+        ReceivablesBucket::D1To30
+    } else if days <= 60 {
+        ReceivablesBucket::D31To60
+    } else if days <= 90 {
+        ReceivablesBucket::D61To90
+    } else {
+        ReceivablesBucket::D90Plus
+    };
+    (bucket, Some(days))
+}
+
+/// One (customer, currency) cell of the aging table (#637).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ReceivablesRow {
+    pub customer_id: String,
+    pub label: String,
+    pub currency: String,
+    /// Balance whose due date is today or later.
+    pub not_due_minor: u64,
+    pub d1_30_minor: u64,
+    pub d31_60_minor: u64,
+    pub d61_90_minor: u64,
+    pub d90_plus_minor: u64,
+    /// Balance on invoices that carry no due date.
+    pub undated_minor: u64,
+    /// Sum of the six buckets — what this customer owes in this currency.
+    pub outstanding_minor: u64,
+    pub invoice_count: usize,
+    /// Oldest due date across the row's open invoices; `null` when every one
+    /// of them is undated.
+    pub oldest_due_date: Option<String>,
+}
+
+/// One open invoice in the drill-down list (#637).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ReceivablesInvoice {
+    pub id: String,
+    pub number: String,
+    pub customer_id: String,
+    pub label: String,
+    pub currency: String,
+    /// RFC 3339 issue time; `null` only on a legacy document that was never
+    /// stamped.
+    pub issued_at: Option<String>,
+    /// ISO date of the resolved due date (#116); `null` when the document
+    /// carries none.
+    pub due_date: Option<String>,
+    /// Days past the due date as of the report date; negative while the due
+    /// date is ahead, `null` when the invoice is undated.
+    pub days_overdue: Option<i64>,
+    /// Still-collectable balance (#114): a partial payment contributes only
+    /// its remainder.
+    pub balance_minor: u64,
+    pub bucket: ReceivablesBucket,
+}
+
+/// Outstanding amount of one currency (#186): the report never sums cents
+/// across currencies.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ReceivablesTotal {
+    pub currency: String,
+    pub amount_minor: u64,
+}
+
+/// The receivables aging report (#637): what is outstanding per customer and
+/// currency as of one date, with the open invoices behind every figure.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Receivables {
+    /// The report date every bucket is measured against.
+    pub as_of: String,
+    /// One row per (customer, currency) holding an outstanding balance,
+    /// ordered by outstanding (largest first), then currency, then label.
+    pub rows: Vec<ReceivablesRow>,
+    /// Drill-down of every open invoice, most overdue first; undated invoices
+    /// come last, ordered by number.
+    pub invoices: Vec<ReceivablesInvoice>,
+    /// Outstanding per currency (#186).
+    pub totals: Vec<ReceivablesTotal>,
+}
+
+#[derive(Debug, Default)]
+struct ReceivablesAcc {
+    not_due: u64,
+    d1_30: u64,
+    d31_60: u64,
+    d61_90: u64,
+    d90_plus: u64,
+    undated: u64,
+    count: usize,
+    oldest_due: Option<CivilDate>,
+}
+
+fn add_balance(acc: &mut ReceivablesAcc, bucket: ReceivablesBucket, amount: u64) {
+    match bucket {
+        ReceivablesBucket::Undated => acc.undated = acc.undated.saturating_add(amount),
+        ReceivablesBucket::NotDue => acc.not_due = acc.not_due.saturating_add(amount),
+        ReceivablesBucket::D1To30 => acc.d1_30 = acc.d1_30.saturating_add(amount),
+        ReceivablesBucket::D31To60 => acc.d31_60 = acc.d31_60.saturating_add(amount),
+        ReceivablesBucket::D61To90 => acc.d61_90 = acc.d61_90.saturating_add(amount),
+        ReceivablesBucket::D90Plus => acc.d90_plus = acc.d90_plus.saturating_add(amount),
+    }
+}
+
+/// Receivables aging as of `today` (#637): the outstanding balance per
+/// customer and currency, split into aging buckets, with the open invoices
+/// behind every figure.
+///
+/// Inclusion is the receivable rule the dashboard summary and the reminder
+/// emails already use (`domain::summarise_invoices`, #114): an invoice counts
+/// when it is not superseded (a superseded original is history, #511), its
+/// status is open (`issued` or `partly_paid`) and its BALANCE is positive —
+/// drafts are not billable yet, paid and written-off invoices are closed, and
+/// a partly paid invoice contributes only its remainder.
+///
+/// Money is partitioned per currency (#186): a customer holding EUR and USD
+/// invoices gets one row per currency, and `totals` never sums cents across
+/// currencies. Rows are ordered by outstanding (largest first); the drill-down
+/// is ordered by days overdue (most overdue first, undated last).
+pub fn receivables(
+    invoices: &[crate::domain::Invoice],
+    customers: &[Customer],
+    today: CivilDate,
+) -> Receivables {
+    let customer_by_id: BTreeMap<Uuid, &Customer> = customers.iter().map(|c| (c.id, c)).collect();
+    // A deleted customer must never hide real money: the row keeps the
+    // balance under a neutral label instead of dropping it (#186's rule —
+    // every outstanding cent stays visible somewhere).
+    let label_of = |id: Uuid| -> String {
+        customer_by_id
+            .get(&id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "(unknown customer)".to_string())
+    };
+
+    let open: Vec<&crate::domain::Invoice> = invoices
+        .iter()
+        .filter(|i| !i.is_superseded())
+        .filter(|i| i.status.is_open() && i.balance_minor() > 0)
+        .collect();
+
+    let mut acc: BTreeMap<(Uuid, String), ReceivablesAcc> = BTreeMap::new();
+    for i in &open {
+        let (bucket, _) = receivables_bucket(i.due_date, today);
+        let row = acc
+            .entry((i.customer_id, i.currency.0.clone()))
+            .or_default();
+        add_balance(row, bucket, i.balance_minor());
+        row.count += 1;
+        if let Some(due) = i.due_date {
+            row.oldest_due = Some(row.oldest_due.map_or(due, |oldest| oldest.min(due)));
+        }
+    }
+
+    let mut rows: Vec<ReceivablesRow> = acc
+        .into_iter()
+        .map(|((cid, currency), a)| {
+            let outstanding = a
+                .not_due
+                .saturating_add(a.d1_30)
+                .saturating_add(a.d31_60)
+                .saturating_add(a.d61_90)
+                .saturating_add(a.d90_plus)
+                .saturating_add(a.undated);
+            ReceivablesRow {
+                customer_id: cid.to_string(),
+                label: label_of(cid),
+                currency,
+                not_due_minor: a.not_due,
+                d1_30_minor: a.d1_30,
+                d31_60_minor: a.d31_60,
+                d61_90_minor: a.d61_90,
+                d90_plus_minor: a.d90_plus,
+                undated_minor: a.undated,
+                outstanding_minor: outstanding,
+                invoice_count: a.count,
+                oldest_due_date: a.oldest_due.map(|d| d.strftime("%Y-%m-%d").to_string()),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        b.outstanding_minor
+            .cmp(&a.outstanding_minor)
+            .then_with(|| a.currency.cmp(&b.currency))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+
+    let mut invoices: Vec<ReceivablesInvoice> = open
+        .into_iter()
+        .map(|i| {
+            let (bucket, days_overdue) = receivables_bucket(i.due_date, today);
+            ReceivablesInvoice {
+                id: i.id.to_string(),
+                number: i.number.clone(),
+                customer_id: i.customer_id.to_string(),
+                label: label_of(i.customer_id),
+                currency: i.currency.0.clone(),
+                issued_at: i.issued_at.map(|t| t.to_string()),
+                due_date: i.due_date.map(|d| d.strftime("%Y-%m-%d").to_string()),
+                days_overdue,
+                balance_minor: i.balance_minor(),
+                bucket,
+            }
+        })
+        .collect();
+    invoices.sort_by(|a, b| {
+        b.days_overdue
+            .unwrap_or(i64::MIN)
+            .cmp(&a.days_overdue.unwrap_or(i64::MIN))
+            .then_with(|| a.number.cmp(&b.number))
+    });
+
+    let mut currency_totals: BTreeMap<String, u64> = BTreeMap::new();
+    for row in &rows {
+        let total = currency_totals.entry(row.currency.clone()).or_insert(0);
+        *total = total.saturating_add(row.outstanding_minor);
+    }
+    let totals = currency_totals
+        .into_iter()
+        .map(|(currency, amount_minor)| ReceivablesTotal {
+            currency,
+            amount_minor,
+        })
+        .collect();
+
+    Receivables {
+        as_of: today.to_string(),
+        rows,
+        invoices,
+        totals,
+    }
+}
+
+#[cfg(test)]
+mod receivables_tests {
+    use super::*;
+    use crate::domain::{Currency, Invoice, InvoicePayment, InvoiceStatus};
+
+    fn customer(id: Uuid, name: &str, currency: &str) -> Customer {
+        Customer {
+            id,
+            invoice_prefix: String::new(),
+            name: name.to_owned(),
+            currency: Currency(currency.into()),
+            default_rate_minor: 6000,
+            active: true,
+            email: String::new(),
+            payment_terms: None,
+            invoice_notes: String::new(),
+            invoice_subject: String::new(),
+            address: None,
+            contacts: Vec::new(),
+            tax_hundredths: 0,
+            discount_hundredths: 0,
+            payment_details: None,
+            legal_id: String::new(),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoice(
+        id: Uuid,
+        customer_id: Uuid,
+        number: &str,
+        currency: &str,
+        total: u64,
+        status: InvoiceStatus,
+        due: Option<CivilDate>,
+        payments: u64,
+        superseded_by: Option<Uuid>,
+    ) -> Invoice {
+        Invoice {
+            imported: None,
+            supersedes: None,
+            superseded_by,
+            document: Default::default(),
+            id,
+            number: number.to_owned(),
+            customer_id,
+            currency: Currency(currency.into()),
+            period_from: CivilDate::new(2026, 1, 1).unwrap(),
+            period_to: CivilDate::new(2026, 1, 7).unwrap(),
+            lines: vec![],
+            total_minor: total,
+            status,
+            created_at: Timestamp::now(),
+            issued_at: Some(Timestamp::now()),
+            due_date: due,
+            paid_at: None,
+            payment_reference: String::new(),
+            pdf: None,
+            payments: if payments > 0 {
+                vec![InvoicePayment {
+                    id: Uuid::new_v4(),
+                    amount_minor: payments,
+                    received_at: Timestamp::now(),
+                    reference: String::new(),
+                    method: "manual".into(),
+                }]
+            } else {
+                vec![]
+            },
+            write_off_reason: String::new(),
+            written_off_at: None,
+            tax_hundredths: 0,
+            discount_hundredths: 0,
+            subject: String::new(),
+            terms: None,
+        }
+    }
+
+    fn day(offset: i64) -> CivilDate {
+        let base = CivilDate::new(2026, 6, 15).unwrap();
+        if offset >= 0 {
+            base.checked_add_days(u64::try_from(offset).unwrap())
+                .unwrap()
+        } else {
+            base.checked_sub(jiff::Span::new().days(-offset)).unwrap()
+        }
+    }
+
+    #[test]
+    fn bucket_boundaries_are_inclusive_on_the_early_side() {
+        // Due today (and any future date) is outstanding but not late.
+        let cid = Uuid::new_v4();
+        let cases = [
+            (day(1), ReceivablesBucket::NotDue),   // tomorrow
+            (day(0), ReceivablesBucket::NotDue),   // due today
+            (day(-1), ReceivablesBucket::D1To30),  // 1 day late
+            (day(-30), ReceivablesBucket::D1To30), // 30 days late
+            (day(-31), ReceivablesBucket::D31To60),
+            (day(-60), ReceivablesBucket::D31To60),
+            (day(-61), ReceivablesBucket::D61To90),
+            (day(-90), ReceivablesBucket::D61To90),
+            (day(-91), ReceivablesBucket::D90Plus),
+            (day(-400), ReceivablesBucket::D90Plus),
+        ];
+        let invoices: Vec<Invoice> = cases
+            .iter()
+            .enumerate()
+            .map(|(n, (due, _))| {
+                invoice(
+                    Uuid::new_v4(),
+                    cid,
+                    &format!("INV-{n:04}"),
+                    "EUR",
+                    1000,
+                    InvoiceStatus::Issued,
+                    Some(*due),
+                    0,
+                    None,
+                )
+            })
+            .collect();
+        let report = receivables(&invoices, &[customer(cid, "Acme", "EUR")], day(0));
+        assert_eq!(report.invoices.len(), cases.len());
+        // The drill-down is ordered by days overdue, so pair by number, not
+        // position.
+        for (n, (due, want)) in cases.iter().enumerate() {
+            let inv = report
+                .invoices
+                .iter()
+                .find(|i| i.number == format!("INV-{n:04}"))
+                .expect("every case invoice is in the drill-down");
+            assert_eq!(
+                &inv.bucket, want,
+                "due {due} must land in {want:?}, got {:?}",
+                inv.bucket
+            );
+            // The day count agrees with the bucket by construction.
+            let (_, days) = receivables_bucket(Some(*due), day(0));
+            assert_eq!(inv.days_overdue, days);
+        }
+        // Most overdue first, due-today-or-later last.
+        let days: Vec<i64> = report
+            .invoices
+            .iter()
+            .map(|i| i.days_overdue.unwrap())
+            .collect();
+        let mut sorted = days.clone();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+        assert_eq!(days, sorted);
+    }
+
+    #[test]
+    fn partly_paid_contributes_only_its_balance_and_closed_states_never_appear() {
+        let cid = Uuid::new_v4();
+        let mut invoices = vec![
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0001",
+                "EUR",
+                10_000,
+                InvoiceStatus::PartlyPaid,
+                Some(day(-5)),
+                4_000,
+                None,
+            ),
+            // Closed states: out of the report entirely.
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0002",
+                "EUR",
+                5_000,
+                InvoiceStatus::Paid,
+                Some(day(-5)),
+                5_000,
+                None,
+            ),
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0003",
+                "EUR",
+                5_000,
+                InvoiceStatus::WrittenOff,
+                Some(day(-5)),
+                0,
+                None,
+            ),
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0004",
+                "EUR",
+                5_000,
+                InvoiceStatus::Draft,
+                None,
+                0,
+                None,
+            ),
+            // A superseded original is history; only the revision counts.
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0005",
+                "EUR",
+                7_000,
+                InvoiceStatus::Issued,
+                Some(day(-5)),
+                0,
+                Some(Uuid::new_v4()),
+            ),
+        ];
+        let revision = invoice(
+            Uuid::new_v4(),
+            cid,
+            "INV-0005",
+            "EUR",
+            8_000,
+            InvoiceStatus::Issued,
+            Some(day(-5)),
+            0,
+            None,
+        );
+        invoices.push(revision.clone());
+        let report = receivables(&invoices, &[customer(cid, "Acme", "EUR")], day(0));
+        assert_eq!(report.rows.len(), 1);
+        let row = &report.rows[0];
+        // 6000 (the partial remainder) + 8000 (the revision); the superseded
+        // original's 7000 never joins.
+        assert_eq!(row.d1_30_minor, 14_000);
+        assert_eq!(row.outstanding_minor, 14_000);
+        assert_eq!(row.invoice_count, 2);
+        assert_eq!(
+            report
+                .invoices
+                .iter()
+                .map(|i| i.number.as_str())
+                .collect::<Vec<_>>(),
+            vec!["INV-0001", "INV-0005"]
+        );
+        let partial = report
+            .invoices
+            .iter()
+            .find(|i| i.number == "INV-0001")
+            .unwrap();
+        assert_eq!(partial.balance_minor, 6_000);
+    }
+
+    #[test]
+    fn undated_invoices_form_their_own_bucket_and_sort_last() {
+        let cid = Uuid::new_v4();
+        let invoices = vec![
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0001",
+                "EUR",
+                1_000,
+                InvoiceStatus::Issued,
+                None,
+                0,
+                None,
+            ),
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0002",
+                "EUR",
+                2_000,
+                InvoiceStatus::Issued,
+                Some(day(-2)),
+                0,
+                None,
+            ),
+        ];
+        let report = receivables(&invoices, &[customer(cid, "Acme", "EUR")], day(0));
+        let row = &report.rows[0];
+        assert_eq!(row.undated_minor, 1_000);
+        assert_eq!(row.d1_30_minor, 2_000);
+        assert_eq!(row.outstanding_minor, 3_000);
+        // The overdue invoice leads; the undated one comes last.
+        assert_eq!(
+            report
+                .invoices
+                .iter()
+                .map(|i| i.number.as_str())
+                .collect::<Vec<_>>(),
+            vec!["INV-0002", "INV-0001"]
+        );
+        let undated = report
+            .invoices
+            .iter()
+            .find(|i| i.number == "INV-0001")
+            .unwrap();
+        assert_eq!(undated.bucket, ReceivablesBucket::Undated);
+        assert_eq!(undated.days_overdue, None);
+        assert_eq!(undated.due_date, None);
+    }
+
+    #[test]
+    fn currencies_never_mix_and_rows_order_by_outstanding() {
+        let cid = Uuid::new_v4();
+        let cid2 = Uuid::new_v4();
+        let invoices = vec![
+            // Acme EUR: 100.00 (bigger).
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0001",
+                "EUR",
+                10_000,
+                InvoiceStatus::Issued,
+                Some(day(-2)),
+                0,
+                None,
+            ),
+            // Acme USD: 50.00 (smaller, separate row).
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0002",
+                "USD",
+                5_000,
+                InvoiceStatus::Issued,
+                Some(day(-2)),
+                0,
+                None,
+            ),
+            // Beta EUR: 10.00 (smallest).
+            invoice(
+                Uuid::new_v4(),
+                cid2,
+                "INV-0003",
+                "EUR",
+                1_000,
+                InvoiceStatus::Issued,
+                Some(day(-2)),
+                0,
+                None,
+            ),
+        ];
+        let customers = vec![customer(cid, "Acme", "EUR"), customer(cid2, "Beta", "EUR")];
+        let report = receivables(&invoices, &customers, day(0));
+        assert_eq!(report.rows.len(), 3);
+        assert_eq!(report.rows[0].outstanding_minor, 10_000);
+        assert_eq!(report.rows[0].label, "Acme");
+        assert_eq!(report.rows[1].outstanding_minor, 5_000);
+        assert_eq!(report.rows[2].outstanding_minor, 1_000);
+        // Totals stay per currency: no merged cents figure (#186).
+        let totals: Vec<(&str, u64)> = report
+            .totals
+            .iter()
+            .map(|t| (t.currency.as_str(), t.amount_minor))
+            .collect();
+        assert_eq!(totals, vec![("EUR", 11_000), ("USD", 5_000)]);
+        assert_eq!(report.as_of, "2026-06-15");
+    }
+
+    #[test]
+    fn totals_reconcile_with_the_dashboard_outstanding() {
+        let cid = Uuid::new_v4();
+        let invoices = vec![
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0001",
+                "EUR",
+                10_000,
+                InvoiceStatus::Issued,
+                Some(day(-2)),
+                0,
+                None,
+            ),
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0002",
+                "EUR",
+                8_000,
+                InvoiceStatus::PartlyPaid,
+                Some(day(-40)),
+                3_000,
+                None,
+            ),
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0003",
+                "USD",
+                9_000,
+                InvoiceStatus::Issued,
+                None,
+                0,
+                None,
+            ),
+            // Excluded from both sides: paid and written-off.
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0004",
+                "EUR",
+                5_000,
+                InvoiceStatus::Paid,
+                Some(day(-2)),
+                5_000,
+                None,
+            ),
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0005",
+                "EUR",
+                5_000,
+                InvoiceStatus::WrittenOff,
+                Some(day(-2)),
+                0,
+                None,
+            ),
+        ];
+        let report = receivables(&invoices, &[customer(cid, "Acme", "EUR")], day(0));
+        let summary = crate::domain::summarise_invoices(&invoices, day(0));
+        for total in &report.totals {
+            assert_eq!(
+                Some(total.amount_minor),
+                summary.outstanding.get(&total.currency).copied(),
+                "{} must agree with the dashboard outstanding",
+                total.currency
+            );
+        }
+        assert_eq!(report.totals.len(), summary.outstanding.len());
+    }
+
+    #[test]
+    fn a_deleted_customer_keeps_its_balance_under_a_neutral_label() {
+        let invoice = invoice(
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "INV-0001",
+            "EUR",
+            4_200,
+            InvoiceStatus::Issued,
+            Some(day(-2)),
+            0,
+            None,
+        );
+        let report = receivables(&[invoice], &[], day(0));
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].label, "(unknown customer)");
+        assert_eq!(report.rows[0].outstanding_minor, 4_200);
+        assert_eq!(report.totals[0].amount_minor, 4_200);
+    }
+
+    #[test]
+    fn the_oldest_due_date_wins_over_every_bucket_and_is_null_when_undated() {
+        let cid = Uuid::new_v4();
+        let invoices = vec![
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0001",
+                "EUR",
+                1_000,
+                InvoiceStatus::Issued,
+                Some(day(-95)),
+                0,
+                None,
+            ),
+            invoice(
+                Uuid::new_v4(),
+                cid,
+                "INV-0002",
+                "EUR",
+                1_000,
+                InvoiceStatus::Issued,
+                Some(day(-3)),
+                0,
+                None,
+            ),
+        ];
+        let report = receivables(&invoices, &[customer(cid, "Acme", "EUR")], day(0));
+        assert_eq!(
+            report.rows[0].oldest_due_date.as_deref(),
+            Some("2026-03-12")
+        );
+        let undated_only = vec![invoice(
+            Uuid::new_v4(),
+            cid,
+            "INV-0003",
+            "EUR",
+            1_000,
+            InvoiceStatus::Issued,
+            None,
+            0,
+            None,
+        )];
+        let report = receivables(&undated_only, &[customer(cid, "Acme", "EUR")], day(0));
+        assert_eq!(report.rows[0].oldest_due_date, None);
+    }
+}
+
 fn group_name(kind: Group) -> &'static str {
     match kind {
         Group::Customer => "customer",

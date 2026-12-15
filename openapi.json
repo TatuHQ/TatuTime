@@ -38,7 +38,7 @@
     },
     {
       "name": "reports",
-      "description": "Read-only rollups of billable work - summary, monthly, unbilled, budgets, profitability - plus the per-entry CSV export."
+      "description": "Read-only rollups of billable work - summary, monthly, unbilled, budgets, profitability, receivables aging - plus the per-entry CSV export."
     },
     {
       "name": "auth",
@@ -6191,6 +6191,212 @@
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
+          }
+        }
+      }
+    },
+    "/api/reports/receivables": {
+      "get": {
+        "operationId": "receivablesReport",
+        "x-admin-only": true,
+        "tags": [
+          "reports"
+        ],
+        "summary": "Receivables aging per customer and currency as of today",
+        "description": "Outstanding invoice balances aged into buckets (not due, 1-30, 31-60, 61-90 and 90+ days overdue, plus an undated bucket) per customer AND currency, as of the server's today (#637). No range parameters: an aging report always answers \"what is outstanding right now\". Inclusion is the receivable rule of the dashboard summary (#114): non-superseded invoices in an open state (issued, partly paid) with a positive balance; a partly paid invoice contributes only its remainder, and a written-off balance is forgiven, not outstanding. Amounts stay per currency and are never summed across currencies (#186).",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "200": {
+            "description": "Aging rows, the open-invoice drill-down and per-currency totals.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "as_of",
+                    "rows",
+                    "invoices",
+                    "totals"
+                  ],
+                  "properties": {
+                    "as_of": {
+                      "type": "string",
+                      "format": "date",
+                      "description": "The report date every bucket is measured against."
+                    },
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "customer_id",
+                          "label",
+                          "currency",
+                          "not_due_minor",
+                          "d1_30_minor",
+                          "d31_60_minor",
+                          "d61_90_minor",
+                          "d90_plus_minor",
+                          "undated_minor",
+                          "outstanding_minor",
+                          "invoice_count",
+                          "oldest_due_date"
+                        ],
+                        "properties": {
+                          "customer_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "not_due_minor": {
+                            "type": "integer",
+                            "description": "Balance whose due date is today or later."
+                          },
+                          "d1_30_minor": {
+                            "type": "integer"
+                          },
+                          "d31_60_minor": {
+                            "type": "integer"
+                          },
+                          "d61_90_minor": {
+                            "type": "integer"
+                          },
+                          "d90_plus_minor": {
+                            "type": "integer"
+                          },
+                          "undated_minor": {
+                            "type": "integer",
+                            "description": "Balance on invoices that carry no due date."
+                          },
+                          "outstanding_minor": {
+                            "type": "integer",
+                            "description": "Sum of the six buckets for this customer and currency."
+                          },
+                          "invoice_count": {
+                            "type": "integer"
+                          },
+                          "oldest_due_date": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date",
+                            "description": "Oldest due date across the row's open invoices; null when every one of them is undated."
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "invoices": {
+                      "type": "array",
+                      "description": "Drill-down: every open invoice, most overdue first, undated last.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "number",
+                          "customer_id",
+                          "label",
+                          "currency",
+                          "issued_at",
+                          "due_date",
+                          "days_overdue",
+                          "balance_minor",
+                          "bucket"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "number": {
+                            "type": "string"
+                          },
+                          "customer_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "issued_at": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date-time"
+                          },
+                          "due_date": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "format": "date"
+                          },
+                          "days_overdue": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "Days past the due date as of `as_of`; negative while the due date is ahead, null when the invoice is undated."
+                          },
+                          "balance_minor": {
+                            "type": "integer",
+                            "description": "Still-collectable balance (#114)."
+                          },
+                          "bucket": {
+                            "type": "string",
+                            "enum": [
+                              "undated",
+                              "not_due",
+                              "d1_30",
+                              "d31_60",
+                              "d61_90",
+                              "d90_plus"
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    },
+                    "totals": {
+                      "type": "array",
+                      "description": "Outstanding per currency (#186): never summed across currencies.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "currency",
+                          "amount_minor"
+                        ],
+                        "properties": {
+                          "currency": {
+                            "type": "string"
+                          },
+                          "amount_minor": {
+                            "type": "integer"
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
           }
         }
       }
