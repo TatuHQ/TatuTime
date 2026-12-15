@@ -1147,16 +1147,20 @@ body:has(> #admin-wizard[open])>.app {
    `button[data-icon]` already gives every icon-bearing button (one centred
    flex row), so joining cannot shift its icon/label alignment either, and
    the `width: auto` the rule adds is dominated by the bar's `flex: 1 1
-   auto` — geometry measured identical before/after. The four desktop create
-   buttons still outside it (`#invoice-new`, `#manual-new`, `#import-new`,
-   `#category-new`) render narrower than 11.5rem today, so adding them is a
-   visible width change and ships with the #633 visual PR. */
+   auto` — geometry measured identical before/after. #633 item 5: the four
+   desktop create buttons (`#invoice-new`, `#manual-new`, `#import-new`,
+   `#category-new`) join the rule too, so all create "+" buttons now share the
+   11.5rem min-width. */
 #day-add,
 #customer-new,
 #project-new,
 #task-new,
 #expense-new,
 #user-new,
+#invoice-new,
+#manual-new,
+#import-new,
+#category-new,
 #mobile-primary {
    display: inline-flex;
    align-items: center;
