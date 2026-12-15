@@ -175,3 +175,74 @@ async fn backup_is_admin_only() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
 }
+
+/// #613: the operator CLI restore, end to end. A live server — simulated by
+/// holding `.server.lock` from this process, exactly like the server does for
+/// its whole lifetime — must make `--restore` fail with the data dir
+/// untouched; once the server is gone, `--restore --force` replaces the data
+/// dir exactly with the archive (stale files do not survive) and leaves no
+/// stray staging folder beside it.
+#[test]
+fn cli_restore_refuses_a_live_server_then_replaces_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("users.json"), b"fresh").unwrap();
+    let archive = dir.path().join("out.tar.gz");
+    tatu_time::backup::create(&data, &archive).unwrap();
+
+    // The "live server": `.server.lock` held for the duration.
+    let server = tatu_time::acquire_server_lock(&data).expect("server lock");
+    let refused = std::process::Command::new(env!("CARGO_BIN_EXE_tatu-time"))
+        .arg("--restore")
+        .arg(&archive)
+        .arg("--force")
+        .env("TATU_DATA_DIR", &data)
+        .output()
+        .expect("run the CLI");
+    assert!(
+        !refused.status.success(),
+        "a live server must be refused: {}",
+        String::from_utf8_lossy(&refused.stdout)
+    );
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        message.contains("server"),
+        "the refusal names the server: {message}"
+    );
+    assert!(
+        data.join("users.json").is_file(),
+        "the refused restore touched nothing"
+    );
+    drop(server);
+
+    // The server stopped: a stale file the archive does not carry must not
+    // survive the restore.
+    std::fs::write(data.join("stale.json"), b"stale").unwrap();
+    let done = std::process::Command::new(env!("CARGO_BIN_EXE_tatu-time"))
+        .arg("--restore")
+        .arg(&archive)
+        .arg("--force")
+        .env("TATU_DATA_DIR", &data)
+        .output()
+        .expect("run the CLI");
+    assert!(
+        done.status.success(),
+        "the restore proceeds once the server is stopped: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert_eq!(std::fs::read(data.join("users.json")).unwrap(), b"fresh");
+    assert!(
+        !data.join("stale.json").exists(),
+        "--force replaces the data dir exactly with the archive"
+    );
+    assert!(
+        !dir.path().join(".data.restoring").exists()
+            && !dir.path().join(".data.restoring.old").exists(),
+        "no stray staging or old tree beside the data dir"
+    );
+}
