@@ -768,6 +768,687 @@ pub fn summarise_profit(
     Profitability { rows }
 }
 
+// ---------------------------------------------------- project profitability --
+
+/// The honest label for revenue/cost that carries no resolvable project code
+/// (#638). Manual invoice lines and expenses without one land here per
+/// customer and currency instead of inventing a project.
+pub const UNASSIGNED_LABEL: &str = "Unassigned";
+
+/// One project x currency row of the project profitability report (#638).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ProjectProfitRow {
+    pub customer_id: String,
+    /// The customer's name; a dangling reference reads as "(unknown customer)"
+    /// — the money stays visible, the label is never fabricated.
+    pub customer: String,
+    /// The project code; `null` only on the Unassigned row.
+    pub project_code: Option<String>,
+    /// Display label: `CODE (Name)` when the project resolves and carries a
+    /// distinct name, else the code; `Unassigned` on the null-code row.
+    pub project: String,
+    pub currency: String,
+    /// Sum of non-superseded, non-draft invoice LINE amounts attributed by
+    /// `line.project_code`. Invoice-level tax and discount are document money
+    /// and are never attributed to a project.
+    pub revenue_minor: u64,
+    /// Billable entries at the person's cost rate (the `summarise_profit`
+    /// inclusion) + billable expenses in the period, attributed by project.
+    pub cost_minor: u64,
+    pub margin_minor: i64,
+    /// Billable hours in hundredths.
+    pub hours_hundredths: u64,
+    /// Realized rate: `revenue_minor * 100 / hours_hundredths` in minor units
+    /// per hour, integer-truncated; `null` when there are no billable hours.
+    pub effective_rate_minor: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct ProjectProfitability {
+    pub rows: Vec<ProjectProfitRow>,
+}
+
+#[derive(Debug, Default)]
+struct ProjectAcc {
+    revenue_minor: u64,
+    cost_minor: u64,
+    hours_hundredths: u64,
+}
+
+/// Project-level profitability (#638): revenue vs cost, margin, billable hours
+/// and the realized (effective) hourly rate, per project (customer + project
+/// code) AND currency, reusing the profitability ledger's rules:
+///
+/// * revenue is the sum of non-superseded, non-draft invoice LINE amounts of
+///   invoices overlapping `[from, to]` (`period_to >= from && period_from <=
+///   to`, like `summarise_profit`/`invoice_report`), attributed by each line's
+///   `project_code`;
+/// * cost is billable entries at the person's cost rate (the same inclusion as
+///   `summarise_profit`: billable OR imported, dated in range) plus billable
+///   expenses dated in range, attributed by `project_code`;
+/// * a line or expense whose code is missing or does not resolve to a project
+///   rolls into an **Unassigned** row per customer and currency — the report
+///   never invents a project. Entries always carry their code, so they keep it
+///   even if the reference dangles (a corrupted store must not hide work).
+///
+/// Money is partitioned per currency exactly like `summarise_profit` (#186):
+/// no FX is applied, so a project working in EUR and USD gets two honest rows.
+/// The effective rate is integer math (`revenue * 100 / hundredths`, truncated)
+/// and `null` on zero hours — never a float, never a divide-by-zero.
+pub fn project_profit(
+    invoices: &[crate::domain::Invoice],
+    expenses: &[crate::domain::Expense],
+    entries: &[Entry],
+    ctx: ProfitContext<'_>,
+    from: CivilDate,
+    to: CivilDate,
+) -> ProjectProfitability {
+    use crate::domain::InvoiceStatus;
+    // #256: index the reference data once, as in `summarise_profit`.
+    let customer_by_id: std::collections::HashMap<Uuid, &Customer> =
+        ctx.customers.iter().map(|c| (c.id, c)).collect();
+    let project_by_key: std::collections::HashMap<(Uuid, &str), &crate::domain::Project> = ctx
+        .projects
+        .iter()
+        .map(|(cid, p)| ((*cid, p.code.0.as_str()), p))
+        .collect();
+    let user_by_id: std::collections::HashMap<Uuid, &User> =
+        ctx.users.iter().map(|u| (u.id, u)).collect();
+    // The entry currency partition, identical to `summarise_profit`'s: import
+    // provenance wins, then the project's currency (#11), then the customer's.
+    let entry_currency = |e: &Entry| -> String {
+        if let Some(imported) = &e.imported {
+            return imported.currency.0.clone();
+        }
+        project_by_key
+            .get(&(e.customer_id, e.project_code.0.as_str()))
+            .map(|p| p.currency.0.clone())
+            .or_else(|| {
+                customer_by_id
+                    .get(&e.customer_id)
+                    .map(|c| c.currency.0.clone())
+            })
+            .unwrap_or_default()
+    };
+    // Invoice lines and expenses attribute by a RESOLVABLE code; anything else
+    // (missing or unknown) is Unassigned. An entry's own code is always kept.
+    let attributed_code =
+        |cid: Uuid, code: Option<&crate::domain::ProjectCode>| -> Option<String> {
+            code.filter(|code| project_by_key.contains_key(&(cid, code.0.as_str())))
+                .map(|code| code.0.clone())
+        };
+
+    // (customer, project attribution, currency) -> ledger.
+    let mut acc: std::collections::BTreeMap<(Uuid, Option<String>, String), ProjectAcc> =
+        std::collections::BTreeMap::new();
+
+    for inv in invoices
+        .iter()
+        .filter(|i| !i.is_superseded())
+        .filter(|i| i.status != InvoiceStatus::Draft)
+        .filter(|i| i.period_to >= from && i.period_from <= to)
+    {
+        for line in &inv.lines {
+            let row = acc
+                .entry((
+                    inv.customer_id,
+                    attributed_code(inv.customer_id, line.project_code.as_ref()),
+                    inv.currency.0.clone(),
+                ))
+                .or_default();
+            row.revenue_minor = row.revenue_minor.saturating_add(line.amount_minor);
+        }
+    }
+
+    for x in expenses
+        .iter()
+        .filter(|x| x.billable && x.date >= from && x.date <= to)
+    {
+        let row = acc
+            .entry((
+                x.customer_id,
+                attributed_code(x.customer_id, x.project_code.as_ref()),
+                x.currency.0.clone(),
+            ))
+            .or_default();
+        row.cost_minor = row.cost_minor.saturating_add(x.amount_minor);
+    }
+
+    for en in entries {
+        // The `summarise_profit` labour inclusion, unchanged (#29/#186). That
+        // report iterates customers, so an entry whose customer reference
+        // dangles is excluded there; keep the same exclusion rather than
+        // report the entry under an empty currency.
+        if !((en.billable || en.imported.is_some()) && en.date >= from && en.date <= to)
+            || !customer_by_id.contains_key(&en.customer_id)
+        {
+            continue;
+        }
+        let rate = en
+            .user_id
+            .and_then(|uid| user_by_id.get(&uid).map(|u| u.cost_rate_minor))
+            .unwrap_or(0);
+        let row = acc
+            .entry((
+                en.customer_id,
+                Some(en.project_code.0.clone()),
+                entry_currency(en),
+            ))
+            .or_default();
+        row.cost_minor = row.cost_minor.saturating_add(en.imported_cost_minor(rate));
+        if en.billable {
+            row.hours_hundredths = row.hours_hundredths.saturating_add(u64::from(en.hours.0));
+        }
+    }
+
+    let mut rows: Vec<ProjectProfitRow> = Vec::new();
+    for ((cid, code, currency), row) in acc {
+        if row.revenue_minor == 0 && row.cost_minor == 0 && row.hours_hundredths == 0 {
+            continue;
+        }
+        let customer = customer_by_id
+            .get(&cid)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "(unknown customer)".to_owned());
+        let project = match &code {
+            None => UNASSIGNED_LABEL.to_owned(),
+            Some(code) => match project_by_key.get(&(cid, code.as_str())) {
+                Some(p) if !p.name.trim().is_empty() && p.name != *code => {
+                    format!("{code} ({})", p.name)
+                }
+                _ => code.clone(),
+            },
+        };
+        let effective_rate_minor = (row.hours_hundredths > 0).then(|| {
+            // Minor units per hour, truncated: integer math only, no floats.
+            let per_hour = u128::from(row.revenue_minor) * 100 / u128::from(row.hours_hundredths);
+            u64::try_from(per_hour).unwrap_or(u64::MAX)
+        });
+        rows.push(ProjectProfitRow {
+            customer_id: cid.to_string(),
+            customer,
+            project_code: code,
+            project,
+            currency,
+            revenue_minor: row.revenue_minor,
+            cost_minor: row.cost_minor,
+            margin_minor: margin_minor(row.revenue_minor, row.cost_minor),
+            hours_hundredths: row.hours_hundredths,
+            effective_rate_minor,
+        });
+    }
+    // Worst margin first, then label order: the same reading order the GUI
+    // shows, stable across runs.
+    rows.sort_by(|a, b| {
+        b.margin_minor
+            .cmp(&a.margin_minor)
+            .then_with(|| a.customer.cmp(&b.customer))
+            .then_with(|| a.project.cmp(&b.project))
+            .then_with(|| a.currency.cmp(&b.currency))
+    });
+    ProjectProfitability { rows }
+}
+
+#[cfg(test)]
+mod project_profit_tests {
+    use super::*;
+    use crate::domain::{Expense, Invoice, InvoiceLine, Project};
+    use crate::time::Timestamp;
+    use serde_json::json;
+
+    fn date(s: &str) -> CivilDate {
+        CivilDate::strptime("%Y-%m-%d", s).unwrap()
+    }
+
+    fn customer(id: Uuid, currency: &str) -> Customer {
+        serde_json::from_value(json!({
+            "id": id, "name": "Acme", "currency": currency,
+            "default_rate_minor": 5000, "active": true, "email": "",
+        }))
+        .unwrap()
+    }
+
+    fn project(cid: Uuid, code: &str, currency: &str, rate: u64) -> (Uuid, Project) {
+        (
+            cid,
+            Project {
+                customer_id: cid,
+                code: crate::domain::ProjectCode::parse(code).unwrap(),
+                name: code.to_owned(),
+                currency: crate::domain::Currency(currency.to_owned()),
+                rate_minor: rate,
+                active: true,
+                budget_hours: None,
+                budget_amount_minor: None,
+            },
+        )
+    }
+
+    fn named_project(cid: Uuid, code: &str, name: &str, currency: &str) -> (Uuid, Project) {
+        let (cid2, mut p) = project(cid, code, currency, 6000);
+        p.name = name.to_owned();
+        (cid2, p)
+    }
+
+    fn invoice(cid: Uuid, currency: &str, status: &str, lines: Vec<InvoiceLine>) -> Invoice {
+        let total: u64 = lines.iter().map(|l| l.amount_minor).sum();
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "number": "INV-1", "customer_id": cid,
+            "currency": currency, "period_from": "2026-10-01", "period_to": "2026-10-31",
+            "lines": lines, "total_minor": total, "status": status,
+            "created_at": "2026-10-05T09:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn line(code: Option<&str>, amount: u64) -> InvoiceLine {
+        serde_json::from_value(json!({
+            "kind": "fixed", "date": "2026-10-02", "amount_minor": amount,
+            "note": "Seat", "project_code": code,
+        }))
+        .unwrap()
+    }
+
+    fn expense(
+        cid: Uuid,
+        code: Option<&str>,
+        currency: &str,
+        amount: u64,
+        billable: bool,
+    ) -> Expense {
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "date": "2026-10-03", "customer_id": cid,
+            "amount_minor": amount, "currency": currency, "billable": billable,
+            "note": "", "project_code": code,
+            "created_at": "2026-10-03T09:00:00Z", "updated_at": "2026-10-03T09:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn entry(
+        cid: Uuid,
+        code: &str,
+        date: &str,
+        hundredths: u32,
+        billable: bool,
+        user: Option<Uuid>,
+    ) -> Entry {
+        // Hours deserialize from the shortest round-trip decimal text, so the
+        // helper emits the same shape the API sees: "2", "2.5", "2.05".
+        let whole = hundredths / 100;
+        let frac = hundredths % 100;
+        let text = if frac == 0 {
+            format!("{whole}")
+        } else if frac.is_multiple_of(10) {
+            format!("{whole}.{}", frac / 10)
+        } else {
+            format!("{whole}.{frac:02}")
+        };
+        let hours: serde_json::Value = serde_json::from_str(&text).unwrap();
+        serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "date": date, "customer_id": cid,
+            "project_code": code, "hours": hours, "billable": billable,
+            "note": "", "user_id": user,
+            "created_at": "2026-10-02T09:00:00Z", "updated_at": "2026-10-02T09:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    fn cost_user(id: Uuid, cost_rate: u64) -> User {
+        User {
+            id,
+            name: "Bob".into(),
+            email: "bob@x.test".into(),
+            role: crate::auth::Role::Member,
+            active: true,
+            default_rate_minor: 0,
+            cost_rate_minor: cost_rate,
+            password_hash: String::new(),
+            created_at: Timestamp::now(),
+            session_version: 1,
+        }
+    }
+
+    const FROM: &str = "2026-10-01";
+    const TO: &str = "2026-10-31";
+    fn from() -> CivilDate {
+        date(FROM)
+    }
+    fn to() -> CivilDate {
+        date(TO)
+    }
+
+    #[test]
+    fn revenue_attributes_by_project_code_and_keeps_the_unassigned_row_honest() {
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let invoices = vec![invoice(
+            cid,
+            "EUR",
+            "issued",
+            vec![line(Some("P1"), 12_000), line(None, 5_000)],
+        )];
+        let report = project_profit(
+            &invoices,
+            &[],
+            &[],
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        let p1 = report
+            .rows
+            .iter()
+            .find(|r| r.project_code.as_deref() == Some("P1"))
+            .unwrap();
+        assert_eq!(p1.revenue_minor, 12_000);
+        assert_eq!(p1.project, "P1");
+        // The manual line without a code never invents a project.
+        let unassigned = report
+            .rows
+            .iter()
+            .find(|r| r.project_code.is_none())
+            .unwrap();
+        assert_eq!(unassigned.project, "Unassigned");
+        assert_eq!(unassigned.revenue_minor, 5_000);
+        assert_eq!(unassigned.effective_rate_minor, None, "zero hours, no rate");
+        assert_eq!(report.rows.len(), 2);
+    }
+
+    #[test]
+    fn unknown_project_codes_roll_into_the_unassigned_row() {
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let invoices = vec![invoice(
+            cid,
+            "EUR",
+            "issued",
+            vec![line(Some("GONE"), 7_000)],
+        )];
+        let report = project_profit(
+            &invoices,
+            &[],
+            &[],
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].project_code, None);
+        assert_eq!(report.rows[0].revenue_minor, 7_000);
+    }
+
+    #[test]
+    fn drafts_superseded_and_out_of_period_invoices_are_excluded() {
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let draft = invoice(cid, "EUR", "draft", vec![line(Some("P1"), 9_000)]);
+        let mut superseded = invoice(cid, "EUR", "issued", vec![line(Some("P1"), 9_000)]);
+        superseded.superseded_by = Some(Uuid::new_v4());
+        // A period that does not overlap [from, to] is history outside the window.
+        let mut outside = invoice(cid, "EUR", "issued", vec![line(Some("P1"), 9_000)]);
+        outside.period_from = date("2026-11-01");
+        outside.period_to = date("2026-11-30");
+        let active = invoice(cid, "EUR", "issued", vec![line(Some("P1"), 3_000)]);
+        let report = project_profit(
+            &[draft, superseded, outside, active],
+            &[],
+            &[],
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].revenue_minor, 3_000);
+    }
+
+    #[test]
+    fn cost_includes_labour_at_cost_rates_and_billable_expenses_only() {
+        let cid = Uuid::new_v4();
+        let uid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let users = [cost_user(uid, 2_000)]; // 20.00/h cost
+        let entries = vec![
+            // 2h billable at the person's cost rate -> 40.00.
+            entry(cid, "P1", "2026-10-02", 200, true, Some(uid)),
+            // Non-billable, manual: no cost lane at all.
+            entry(cid, "P1", "2026-10-03", 500, false, Some(uid)),
+        ];
+        let expenses = vec![
+            expense(cid, Some("P1"), "EUR", 5_000, true),
+            expense(cid, Some("P1"), "EUR", 9_000, false),
+        ];
+        let report = project_profit(
+            &[],
+            &expenses,
+            &entries,
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &users,
+            },
+            from(),
+            to(),
+        );
+        let row = report
+            .rows
+            .iter()
+            .find(|r| r.project_code.as_deref() == Some("P1"))
+            .unwrap();
+        assert_eq!(row.cost_minor, 5_000 + 4_000);
+        assert_eq!(row.hours_hundredths, 200);
+        assert_eq!(row.margin_minor, -9_000);
+        // The effective rate is integer-truncated minor units per hour:
+        // 0 revenue over 2h -> 0, and null only on zero hours (asserted above).
+        assert_eq!(row.effective_rate_minor, Some(0));
+    }
+
+    #[test]
+    fn expenses_without_a_resolvable_code_roll_into_unassigned() {
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let expenses = vec![
+            expense(cid, None, "EUR", 2_500, true),
+            expense(cid, Some("GONE"), "EUR", 1_500, true),
+        ];
+        let report = project_profit(
+            &[],
+            &expenses,
+            &[],
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].project, "Unassigned");
+        assert_eq!(report.rows[0].cost_minor, 4_000);
+    }
+
+    #[test]
+    fn currencies_stay_separate_and_the_effective_rate_is_integer_math() {
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [
+            project(cid, "P-EUR", "EUR", 6000),
+            project(cid, "P-USD", "USD", 5000),
+        ];
+        let invoices = vec![
+            invoice(cid, "EUR", "issued", vec![line(Some("P-EUR"), 12_000)]),
+            invoice(cid, "USD", "issued", vec![line(Some("P-USD"), 15_000)]),
+        ];
+        // 2h on each project: the EUR row earns 60.00/h, the USD row 75.00/h.
+        let entries = vec![
+            entry(cid, "P-EUR", "2026-10-02", 200, true, None),
+            entry(cid, "P-USD", "2026-10-02", 200, true, None),
+        ];
+        let report = project_profit(
+            &invoices,
+            &[],
+            &entries,
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows.len(), 2);
+        let eur = report.rows.iter().find(|r| r.currency == "EUR").unwrap();
+        let usd = report.rows.iter().find(|r| r.currency == "USD").unwrap();
+        assert_eq!(eur.revenue_minor, 12_000);
+        assert_eq!(eur.effective_rate_minor, Some(6_000)); // 120.00 / 2h
+        assert_eq!(usd.revenue_minor, 15_000);
+        assert_eq!(usd.effective_rate_minor, Some(7_500)); // 150.00 / 2h
+        // Truncation, never rounding up: 100.01 over 3h is 33.33/h, not 33.34.
+        let invoices = vec![invoice(
+            cid,
+            "EUR",
+            "issued",
+            vec![line(Some("P-EUR"), 10_001)],
+        )];
+        let entries = vec![entry(cid, "P-EUR", "2026-10-02", 300, true, None)];
+        let report = project_profit(
+            &invoices,
+            &[],
+            &entries,
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows[0].effective_rate_minor, Some(3_333));
+    }
+
+    #[test]
+    fn project_labels_use_the_name_when_it_differs_from_the_code() {
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [named_project(cid, "P1", "Website relaunch", "EUR")];
+        let invoices = vec![invoice(cid, "EUR", "issued", vec![line(Some("P1"), 1_000)])];
+        let report = project_profit(
+            &invoices,
+            &[],
+            &[],
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows[0].project, "P1 (Website relaunch)");
+    }
+
+    #[test]
+    fn a_dangling_customer_stays_visible_under_an_honest_label() {
+        let cid = Uuid::new_v4();
+        let invoices = vec![invoice(cid, "EUR", "issued", vec![line(None, 2_000)])];
+        let report = project_profit(
+            &invoices,
+            &[],
+            &[],
+            ProfitContext {
+                customers: &[],
+                projects: &[],
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].customer, "(unknown customer)");
+        assert_eq!(report.rows[0].project, "Unassigned");
+        assert_eq!(report.rows[0].revenue_minor, 2_000);
+    }
+
+    #[test]
+    fn an_entry_keeps_its_own_code_even_when_the_project_reference_dangles() {
+        // Entries always carry their code, so a corrupted store's dangling
+        // project reference must not hide the work: the row keeps the code and
+        // reads as the code itself, and it never rolls into Unassigned.
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let entries = vec![entry(cid, "GONE", "2026-10-02", 100, true, None)];
+        let report = project_profit(
+            &[],
+            &[],
+            &entries,
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].project_code.as_deref(), Some("GONE"));
+        assert_eq!(report.rows[0].project, "GONE");
+        assert_eq!(report.rows[0].hours_hundredths, 100);
+    }
+
+    #[test]
+    fn period_filtering_applies_to_entries_and_expenses_by_date() {
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let entries = vec![
+            entry(cid, "P1", "2026-09-30", 100, true, None), // before the window
+            entry(cid, "P1", "2026-10-15", 100, true, None), // inside
+            entry(cid, "P1", "2026-11-01", 100, true, None), // after
+        ];
+        let expenses = vec![
+            expense(cid, Some("P1"), "EUR", 1_000, true), // 2026-10-03, inside
+        ];
+        let report = project_profit(
+            &[],
+            &expenses,
+            &entries,
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        let row = report
+            .rows
+            .iter()
+            .find(|r| r.project_code.as_deref() == Some("P1"))
+            .unwrap();
+        assert_eq!(row.hours_hundredths, 100);
+        assert_eq!(row.cost_minor, 1_000);
+    }
+}
+
 // --------------------------------------------------------- invoice reports --
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]

@@ -214,7 +214,8 @@ check('Reports is a real section with its reports listed beneath it',
   && window.document.getElementById('tab-reports').closest('.nav-group')
     ?.querySelector('.nav-label')?.textContent.trim() === 'Reports'
   && [...window.document.querySelectorAll('#report-links .report-link')]
-    .map((b) => b.textContent).join(',') === 'Time by month,Unbilled time,Receivables');
+    .map((b) => b.textContent).join(',') ===
+  'Time by month,Unbilled time,Receivables,Project profitability,Profitability,Budgets,Invoice report');
 check('each report entry carries an icon',
   [...window.document.querySelectorAll('#report-links .report-link')]
     .every((link) => !!link.querySelector('i[class*="p-icon--"]')));

@@ -819,12 +819,22 @@ async fn management_reports_are_admin_only() {
     .await;
     let member = login_cookie(&app.router, "repmember@t.local", "memberpass1").await;
     for path in [
+        "/api/reports/projects",
         "/api/reports/profitability",
         "/api/reports/budgets",
         "/api/reports/receivables",
     ] {
         let (s, _, _) = raw(&app.router, "GET", path, None, Some(&member)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{path} must be admin-only");
+    }
+    // Anonymous callers get 401, not 403 — no existence leak.
+    for path in [
+        "/api/reports/projects",
+        "/api/reports/profitability",
+        "/api/reports/budgets",
+    ] {
+        let (s, _) = anon_req(&app, "GET", path, None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{path} must require a session");
     }
     // Members keep their own summary/export.
     let (s, _, _) = raw(
@@ -836,6 +846,277 @@ async fn management_reports_are_admin_only() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn project_profitability_attributes_revenue_cost_and_rate() {
+    // #638: the admin project report rolls labour + expenses + invoice lines
+    // into per-project rows with the realized rate.
+    let (app, _d) = app().await;
+    let c = new_customer(&app, "TatuTime", "EUR", 6000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "P1", json!({"rate_minor": 6000})).await;
+    // Bob: cost rate 20/h.
+    json_req(&app, "POST", "/api/users", Some(json!({"name":"Bob","email":"bob@t.local","password":"bobpass123","role":"member","cost_rate_minor":2000}))).await;
+    let bob = login_cookie(&app.router, "bob@t.local", "bobpass123").await;
+    // Bob logs 2h billable on P1 (labour cost 2x20 = 4000).
+    raw(
+        &app.router,
+        "POST",
+        "/api/entries",
+        Some(json!({"date":"2026-10-02","customer_id":cid,"project_code":"P1","hours":2})),
+        Some(&bob),
+    )
+    .await;
+    // Billable expense 5000 on P1.
+    json_req(
+        &app,
+        "POST",
+        "/api/expenses",
+        Some(json!({"date":"2026-10-03","customer_id":cid,"amount_minor":5000,"currency":"EUR","project_code":"P1"})),
+    )
+    .await;
+    // Invoice over the period (12000 labour + 5000 expense = 17000) and issue.
+    let (_, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":cid,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+    let (si, _) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{}/issue", inv["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(si, StatusCode::OK);
+
+    let (s, rep) = json_req(
+        &app,
+        "GET",
+        "/api/reports/projects?from=2026-10-01&to=2026-10-31",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "one project row: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["customer_id"], cid);
+    assert_eq!(row["customer"], "TatuTime");
+    assert_eq!(row["project_code"], "P1");
+    assert_eq!(row["project"], "P1");
+    assert_eq!(row["currency"], "EUR");
+    assert_eq!(row["revenue_minor"], 17000);
+    assert_eq!(row["cost_minor"], 9000); // 4000 labour + 5000 expense
+    assert_eq!(row["margin_minor"], 8000);
+    assert_eq!(row["hours_hundredths"], 200);
+    // 17000 * 100 / 200 = 8500 minor per hour.
+    assert_eq!(row["effective_rate_minor"], 8500);
+}
+
+#[tokio::test]
+async fn project_profitability_unassigned_rows_never_invent_a_project() {
+    // #638: invoice lines and expenses without a resolvable project code roll
+    // into an Unassigned row per customer/currency — the report never invents
+    // a project for them. Manual invoices carry `today` as their period, so
+    // the query window is built around the current date.
+    let (app, _d) = app().await;
+    let c = new_customer(&app, "TatuTime", "EUR", 6000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "P1", json!({"rate_minor": 5000})).await;
+
+    // Manual invoice: one P1 line (1.00 x 50.00 = 5000) and one unattributed
+    // line (2.00 x 25.00 = 5000), then issue.
+    let (_, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices/manual",
+        Some(json!({"customer_id":cid,"lines":[
+            {"description":"Tattoo","item_kind":"service","quantity_hundredths":100,"unit_price_minor":5000,"project_code":"P1"},
+            {"description":"Consult","item_kind":"service","quantity_hundredths":200,"unit_price_minor":2500}]})),
+    )
+    .await;
+    assert_eq!(inv["status"], "draft");
+    let (si, _) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{}/issue", inv["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(si, StatusCode::OK);
+    // An unattributed billable expense joins the same Unassigned row.
+    let today = {
+        use tatu_time::clock::{Clock, SystemClock};
+        SystemClock.today()
+    };
+    json_req(
+        &app,
+        "POST",
+        "/api/expenses",
+        Some(json!({"date":today.to_string(),"customer_id":cid,"amount_minor":3000,"currency":"EUR"})),
+    )
+    .await;
+
+    let from = today.checked_add(jiff::Span::new().days(-2)).unwrap();
+    let to = today.checked_add(jiff::Span::new().days(2)).unwrap();
+    let (s, rep) = json_req(
+        &app,
+        "GET",
+        &format!("/api/reports/projects?from={from}&to={to}"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "P1 + Unassigned: {rows:?}");
+    let p1 = rows
+        .iter()
+        .find(|r| r["project_code"] == "P1")
+        .expect("P1 row");
+    assert_eq!(p1["revenue_minor"], 5000);
+    assert_eq!(p1["cost_minor"], 0);
+    assert_eq!(p1["hours_hundredths"], 0);
+    assert_eq!(p1["effective_rate_minor"], Value::Null);
+    let unassigned = rows
+        .iter()
+        .find(|r| r["project_code"].is_null())
+        .expect("Unassigned row");
+    assert_eq!(unassigned["project"], "Unassigned");
+    assert_eq!(unassigned["customer"], "TatuTime");
+    assert_eq!(unassigned["currency"], "EUR");
+    assert_eq!(unassigned["revenue_minor"], 5000);
+    assert_eq!(unassigned["cost_minor"], 3000);
+    assert_eq!(unassigned["margin_minor"], 2000);
+}
+
+#[tokio::test]
+async fn project_profitability_separates_currencies_and_skips_drafts() {
+    // #638: money is per currency (no FX, #186) and draft invoices never count
+    // as revenue — but their entries still show as cost/hours.
+    let (app, _d) = app().await;
+    let eur = new_customer(&app, "Euro Ink", "EUR", 6000).await;
+    let eur_id = eur["id"].as_str().unwrap();
+    new_project(&app, eur_id, "P-EUR", json!({"rate_minor": 6000})).await;
+    let usd = new_customer(&app, "Dollar Ink", "USD", 5000).await;
+    let usd_id = usd["id"].as_str().unwrap();
+    new_project(
+        &app,
+        usd_id,
+        "P-USD",
+        json!({"rate_minor": 5000, "currency": "USD"}),
+    )
+    .await;
+
+    // EUR: 2h billable (12000) invoiced and issued.
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(json!({"date":"2026-10-02","customer_id":eur_id,"project_code":"P-EUR","hours":2})),
+    )
+    .await;
+    let (_, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":eur_id,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+    let (si, _) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{}/issue", inv["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(si, StatusCode::OK);
+
+    // USD: 3h billable (15000) invoiced but left as draft.
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(json!({"date":"2026-10-03","customer_id":usd_id,"project_code":"P-USD","hours":3})),
+    )
+    .await;
+    json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":usd_id,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+
+    let (s, rep) = json_req(
+        &app,
+        "GET",
+        "/api/reports/projects?from=2026-10-01&to=2026-10-31",
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "one row per customer/currency: {rows:?}");
+    let eur_row = rows
+        .iter()
+        .find(|r| r["currency"] == "EUR")
+        .expect("EUR row");
+    assert_eq!(eur_row["project_code"], "P-EUR");
+    assert_eq!(eur_row["revenue_minor"], 12000);
+    assert_eq!(eur_row["hours_hundredths"], 200);
+    assert_eq!(eur_row["effective_rate_minor"], 6000);
+    let usd_row = rows
+        .iter()
+        .find(|r| r["currency"] == "USD")
+        .expect("USD row");
+    assert_eq!(usd_row["project_code"], "P-USD");
+    assert_eq!(
+        usd_row["revenue_minor"], 0,
+        "draft invoices are not revenue"
+    );
+    assert_eq!(usd_row["hours_hundredths"], 300);
+    // Zero revenue over real hours truncates to a zero rate; null is only
+    // for rows without any billable hours.
+    assert_eq!(usd_row["effective_rate_minor"], 0);
+}
+
+#[tokio::test]
+async fn project_profitability_range_cap_is_400_inclusive_days() {
+    // QA-08 reaches the project report too: the store's 400-inclusive-day cap
+    // surfaces as the documented 400 naming the cap, never a silent truncation.
+    let (app, _d) = app().await;
+
+    // 400 inclusive days: a difference of 399 is within the cap.
+    let (ok, body) = json_req(
+        &app,
+        "GET",
+        "/api/reports/projects?from=2025-01-01&to=2026-02-04",
+        None,
+    )
+    .await;
+    assert_eq!(ok, StatusCode::OK, "{body}");
+
+    // 401 inclusive days: one day more is refused with the cap in the message.
+    let (over, body) = json_req(
+        &app,
+        "GET",
+        "/api/reports/projects?from=2025-01-01&to=2026-02-05",
+        None,
+    )
+    .await;
+    assert_eq!(over, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("400"),
+        "the refusal must name the cap: {body}"
+    );
 }
 
 #[tokio::test]

@@ -1389,7 +1389,8 @@ class Gate:
         )
         self.check(
             "the Reports section lists its reports and marks the current one",
-            reports["reports"] == ["Time by month", "Unbilled time", "Receivables"]
+            reports["reports"] == ["Time by month", "Unbilled time", "Receivables",
+                "Project profitability", "Profitability", "Budgets", "Invoice report"]
             and reports["currentReport"] == "Time by month",
             f"reports={reports}",
         )

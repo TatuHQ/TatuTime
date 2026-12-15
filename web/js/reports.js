@@ -117,6 +117,47 @@ export const REPORTS = {
     },
     render: renderReceivables,
   },
+  // #638: the admin-tier management reports. `adminOnly` hides them from
+  // members (the API is admin-tier too: a member's deep link falls back to
+  // the first visible report); `noRange` reports own no From/To bounds. The
+  // vendored icon subset has no money/chart glyph, so they take the rail's
+  // `file` fallback rather than inventing a class that never renders.
+  projects: {
+    label: 'Project profitability',
+    adminOnly: true,
+    async load({ from, to }) {
+      const params = new URLSearchParams({ from, to });
+      return api.get(`/reports/projects?${params.toString()}`);
+    },
+    render: renderProjectProfit,
+  },
+  profitability: {
+    label: 'Profitability',
+    adminOnly: true,
+    async load({ from, to }) {
+      const params = new URLSearchParams({ from, to });
+      return api.get(`/reports/profitability?${params.toString()}`);
+    },
+    render: renderProfitability,
+  },
+  budgets: {
+    label: 'Budgets',
+    adminOnly: true,
+    noRange: true,
+    async load() {
+      return api.get('/reports/budgets');
+    },
+    render: renderBudgets,
+  },
+  invoices: {
+    label: 'Invoice report',
+    adminOnly: true,
+    async load({ from, to }) {
+      const params = new URLSearchParams({ from, to });
+      return api.get(`/invoices/report?${params.toString()}`);
+    },
+    render: renderInvoiceReport,
+  },
 };
 
 // --------------------------------------------------------------- filter row --
@@ -210,7 +251,7 @@ function range() {
   return { from: $('report-from').value, to: $('report-to').value };
 }
 
-// A no-range report (receivables, #637) hides the shared From/To controls.
+// A no-range report (Receivables, Budgets) hides the shared From/To controls.
 // Their inputs also lose `required`: a hidden required date input still blocks
 // form submission in Chromium, which would make the Run button dead.
 function syncRangeVisibility() {
@@ -569,6 +610,253 @@ function renderReceivables(data) {
   }
 }
 
+// ------------------------------------------------- admin money reports --
+//
+// The #638 management reports share one shape: no chart (money tables say
+// more than bars), one row per grouping, and per-currency totals — cents are
+// never summed across currencies (#186), so every total is one
+// `CUR amount` fragment per currency.
+
+/// Per-currency aggregation of the money report rows. `fields` names the
+/// numeric row fields to total; each one totals the API's `field_minor`
+/// columns (`revenue_minor`, `cost_minor`, `margin_minor`). Hours are NOT
+/// totalled here: the budgets report carries decimal `burn_hours` per row and
+/// sums those itself, and the project report carries `hours_hundredths` and
+/// reduces those itself — a shared helper that guessed the unit would sum the
+/// wrong column again.
+function perCurrencyTotals(rows, fields) {
+  const totals = new Map();
+  for (const row of rows) {
+    let acc = totals.get(row.currency);
+    if (!acc) {
+      acc = {};
+      for (const field of fields) acc[field] = 0;
+      totals.set(row.currency, acc);
+    }
+    for (const field of fields) {
+      acc[field] += Number(row[`${field}_minor`] ?? 0);
+    }
+  }
+  return totals;
+}
+
+/// One `CUR value` fragment per currency, ` · `-joined — the honest way to
+/// show a total that spans currencies. `format` maps the accumulated value.
+function currencyFragments(totals, field, format) {
+  return [...totals.entries()]
+    .map(([currency, acc]) => `${currency} ${format(acc[field])}`)
+    .join(' \u00b7 ');
+}
+
+const moneyFormat = (minor) => formatMoney(minor);
+
+/// Shared money-table skeleton: `columns` are `[label, numeric]` pairs,
+/// `rows` the API rows mapped to cell text in the same order, `foot` the
+/// footer cells (or null). The empty state and table visibility follow the
+/// unbilled report's pattern.
+function renderReportTable(columns, rows, foot, emptyText) {
+  const table = $('report-table');
+  const head = $('report-table-head');
+  const body = table.querySelector('tbody');
+  const footRow = table.querySelector('tfoot');
+  head.replaceChildren();
+  body.replaceChildren();
+  footRow.replaceChildren();
+  for (const [label, numeric] of columns) {
+    head.appendChild(el('th', {
+      cls: numeric ? 'num' : '',
+      attrs: { scope: 'col' },
+      text: label,
+    }));
+  }
+  for (const cells of rows) {
+    body.appendChild(el('tr', {}, cells.map(([text, numeric], index) => el(
+      index === 0 ? 'th' : 'td',
+      { cls: numeric ? 'num' : '', attrs: index === 0 ? { scope: 'row' } : {}, text },
+    ))));
+  }
+  if (foot) {
+    footRow.appendChild(el('tr', {}, foot.map(([text, numeric], index) => el(
+      index === 0 ? 'th' : 'td',
+      { cls: numeric ? 'num' : '', attrs: index === 0 ? { scope: 'row' } : {}, text },
+    ))));
+  }
+  const empty = $('report-empty');
+  empty.hidden = rows.length !== 0;
+  empty.textContent = emptyText;
+  table.hidden = rows.length === 0;
+}
+
+/// Hide the monthly chart section and reset its title slots — every money
+/// report leads with the exact table, like the unbilled report.
+function leadWithTable(title, subtitle) {
+  $('report-chart-section').hidden = true;
+  $('report-chart-title').textContent = title;
+  $('report-chart-subtitle').textContent = subtitle;
+  $('report-chart-note').textContent = '';
+  $('report-chart').textContent = '';
+  $('report-legend').replaceChildren();
+}
+
+function renderProjectProfit(data, range) {
+  leadWithTable('Project profitability', `${range.from} to ${range.to}`);
+  $('report-table-title').textContent = 'Project detail';
+  $('report-table').querySelector('caption').textContent = 'Project profitability';
+  const rows = data.rows || [];
+  const totals = perCurrencyTotals(rows, ['revenue', 'cost', 'margin']);
+  $('report-total').textContent = currencyFragments(totals, 'revenue', moneyFormat);
+  const totalHours = rows.reduce((sum, row) => sum + (row.hours_hundredths || 0), 0);
+  renderReportTable(
+    [
+      ['Customer', false], ['Project', false], ['Currency', true],
+      ['Revenue', true], ['Cost', true], ['Margin', true], ['Hours', true],
+      ['Effective rate', true],
+    ],
+    rows.map((row) => [
+      [row.customer, false],
+      [row.project || 'Unassigned', false],
+      [row.currency, true],
+      [formatMoney(row.revenue_minor), true],
+      [formatMoney(row.cost_minor), true],
+      [formatMoney(row.margin_minor), true],
+      [hours(row.hours_hundredths / 100), true],
+      [row.effective_rate_minor == null ? '\u2014' : formatMoney(row.effective_rate_minor), true],
+    ]),
+    rows.length === 0 ? null : [
+      ['Total', false], ['', false], ['', true],
+      [currencyFragments(totals, 'revenue', moneyFormat), true],
+      [currencyFragments(totals, 'cost', moneyFormat), true],
+      [currencyFragments(totals, 'margin', moneyFormat), true],
+      [totalHours ? hours(totalHours / 100) : '\u2014', true],
+      ['\u2014', true],
+    ],
+    'No project activity in this period.',
+  );
+}
+
+function renderProfitability(data, range) {
+  leadWithTable('Profitability', `${range.from} to ${range.to}`);
+  $('report-table-title').textContent = 'Profitability detail';
+  $('report-table').querySelector('caption').textContent = 'Profitability by customer and currency';
+  const rows = data.rows || [];
+  const totals = perCurrencyTotals(rows, ['revenue', 'cost', 'margin']);
+  $('report-total').textContent = currencyFragments(totals, 'revenue', moneyFormat);
+  renderReportTable(
+    [
+      ['Customer', false], ['Currency', true],
+      ['Revenue', true], ['Cost', true], ['Margin', true],
+    ],
+    rows.map((row) => [
+      [row.label, false],
+      [row.currency, true],
+      [formatMoney(row.revenue_minor), true],
+      [formatMoney(row.cost_minor), true],
+      [formatMoney(row.margin_minor), true],
+    ]),
+    rows.length === 0 ? null : [
+      ['Total', false], ['', true],
+      [currencyFragments(totals, 'revenue', moneyFormat), true],
+      [currencyFragments(totals, 'cost', moneyFormat), true],
+      [currencyFragments(totals, 'margin', moneyFormat), true],
+    ],
+    'No invoices, expenses or billable time in this period.',
+  );
+}
+
+function renderBudgets(data) {
+  // Lifetime totals: no date range, so the subtitle says what the numbers are.
+  leadWithTable('Budget burn', 'lifetime totals');
+  $('report-table-title').textContent = 'Budget detail';
+  $('report-table').querySelector('caption').textContent = 'Budget burn vs budget per project';
+  const rows = data.rows || [];
+  const pct = (value) => (value == null ? '\u2014' : `${Math.round(value)}%`);
+  // Burn totals come straight off the row fields: BudgetRow carries decimal
+  // `burn_hours` (not hundredths) and minor-unit amounts — there is no shared
+  // money-field shape here, so both totals aggregate per currency directly.
+  const burnHours = new Map();
+  const burnAmounts = new Map();
+  for (const row of rows) {
+    burnHours.set(row.currency, (burnHours.get(row.currency) || 0) + Number(row.burn_hours || 0));
+    burnAmounts.set(row.currency, (burnAmounts.get(row.currency) || 0) + (row.burn_amount_minor || 0));
+  }
+  const burnHoursFragments = [...burnHours.entries()]
+    .map(([currency, value]) => `${currency} ${hours(value)}`)
+    .join(' \u00b7 ');
+  const burnAmountFragments = [...burnAmounts.entries()]
+    .map(([currency, minor]) => `${currency} ${formatMoney(minor)}`)
+    .join(' \u00b7 ');
+  $('report-total').textContent = [...burnAmounts.entries()]
+    .map(([currency, minor]) => `${currency} ${formatMoney(minor)} burned`)
+    .join(' \u00b7 ');
+  renderReportTable(
+    [
+      ['Customer', false], ['Project', false], ['Currency', true],
+      ['Budget hours', true], ['Burn hours', true], ['Hours %', true],
+      ['Budget amount', true], ['Burn amount', true], ['Amount %', true],
+      ['Over', true],
+    ],
+    rows.map((row) => [
+      [row.customer, false],
+      [row.project, false],
+      [row.currency, true],
+      [row.budget_hours == null ? '\u2014' : hours(row.budget_hours), true],
+      [hours(row.burn_hours), true],
+      [pct(row.hours_pct), true],
+      [row.budget_amount_minor == null ? '\u2014' : formatMoney(row.budget_amount_minor), true],
+      [formatMoney(row.burn_amount_minor), true],
+      [pct(row.amount_pct), true],
+      [row.over ? 'Yes' : 'No', true],
+    ]),
+    rows.length === 0 ? null : [
+      ['Total', false], ['', false], ['', true],
+      ['\u2014', true],
+      [burnHoursFragments, true],
+      ['\u2014', true],
+      ['\u2014', true],
+      [burnAmountFragments, true],
+      ['\u2014', true],
+      ['', true],
+    ],
+    'No project has a budget yet. Set one on the project to track its burn.',
+  );
+}
+
+function renderInvoiceReport(data, range) {
+  leadWithTable('Invoice report', `${range.from} to ${range.to}`);
+  $('report-table-title').textContent = 'Invoice detail';
+  $('report-table').querySelector('caption').textContent = 'Invoice revenue by customer and currency';
+  const rows = data.rows || [];
+  const revenue = data.revenue_by_currency || {};
+  const fragments = Object.entries(revenue)
+    .map(([currency, minor]) => `${currency} ${formatMoney(minor)}`)
+    .join(' \u00b7 ');
+  const counts = `${data.issued} issued \u00b7 ${data.paid} paid \u00b7 ${data.draft} draft \u00b7 ${data.overdue} overdue`;
+  $('report-total').textContent = fragments ? `${fragments} \u00b7 ${counts}` : counts;
+  const invoiceCount = rows.reduce((sum, row) => sum + (row.invoices || 0), 0);
+  renderReportTable(
+    [
+      ['Customer', false], ['Currency', true], ['Revenue', true],
+      ['Invoices', true], ['Paid', true], ['Balance', true],
+    ],
+    rows.map((row) => [
+      [row.label, false],
+      [row.currency, true],
+      [formatMoney(row.revenue_minor), true],
+      [String(row.invoices), true],
+      [formatMoney(row.paid_minor ?? 0), true],
+      [formatMoney(row.balance_minor ?? 0), true],
+    ]),
+    rows.length === 0 ? null : [
+      ['Total', false], ['', true],
+      [fragments || '\u2014', true],
+      [String(invoiceCount), true],
+      ['', true],
+      ['', true],
+    ],
+    'No invoices in this period.',
+  );
+}
+
 // --------------------------------------------------------------- the runner --
 
 export async function runReport(evt) {
@@ -589,12 +877,12 @@ async function runReportBody() {
   const report = REPORTS[key];
   if (!report) return;
   const bounds = range();
-  // A no-range report (receivables, #637) answers "right now" and never reads
-  // the From/To inputs; every other report still needs both bounds.
+  // A `noRange` report (Receivables, Budgets) answers without From/To
+  // bounds; every other report still needs both.
   if (!report.noRange && (!bounds.from || !bounds.to)) return;
   const values = filterValues(report);
   const isCurrent = beginReportRun();
-  const data = await report.load(bounds, values);
+  const data = await report.load(report.noRange ? {} : bounds, values);
   // Stale: a newer report run (or the same one with new filters) owns the
   // panel now. Painting anything here — link, chart, table, total, live
   // region — would describe the wrong report.
@@ -616,22 +904,25 @@ async function runReportBody() {
   const count = data.rows?.length ?? 0;
   const amounts = moneyTotals(data.totals);
   const extra = amounts ? `, ${amounts} ${report.amountLabel || 'total'}` : '';
-  // Hours are announced only when the payload carries them: the aging report
-  // (#637) is money-only and must not announce a fabricated "0.00 hours".
-  const worked = data.total_hours != null ? `, ${hours(data.total_hours)} hours` : '';
-  announce(`${report.label}: ${count} row${count === 1 ? '' : 's'}${worked}${extra}.`);
+  // The hours fragment belongs to the time reports only: money reports
+  // have no `total_hours`, and announcing "0.00 hours" for one would be
+  // a lie.
+  const timePart = typeof data.total_hours === 'number'
+    ? `, ${hours(data.total_hours)} hours`
+    : '';
+  announce(`${report.label}: ${count} row${count === 1 ? '' : 's'}${timePart}${extra}.`);
 }
 
 /// Build the report list under the Reports section in the rail and wire the
-/// shared form. Every entry in REPORTS becomes one nested nav action; clicking
-/// it selects the report and opens the Reports tab, which refreshes through
+/// shared form. Every report visible to this user becomes one nested nav
+/// action (admin-tier reports are hidden from members, #638); clicking it
+/// selects the report and opens the Reports tab, which refreshes through
 /// `runReport`. Called once from boot before the router resolves a deep link.
 export function initReports() {
   const host = $('report-links');
   host.replaceChildren();
   for (const [key, report] of Object.entries(REPORTS)) {
-    // Members never see an admin-only report (#637): the API would refuse its
-    // load, so the rail offers no link that can only fail.
+    // Members never see an admin-only report: the rail offers no link that can only fail.
     if (!reportVisible(report)) continue;
     const link = el('button', {
       type: 'button',

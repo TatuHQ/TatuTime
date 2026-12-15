@@ -299,7 +299,8 @@ test('the route table still names the tab ids the migrated markup carries (#232 
                 // Reports share one section tab; the route keys are registry
                 // report keys, not element ids.
                 assert.deepEqual(Object.keys(routes).sort(),
-                    ['receivables', 'time-by-month', 'unbilled'],
+                    ['budgets', 'invoices', 'profitability', 'projects',
+                        'receivables', 'time-by-month', 'unbilled'],
                     'the report routes name the registry reports');
                 continue;
             }
