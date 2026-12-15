@@ -244,7 +244,8 @@ impl Store {
         now: Timestamp,
         reference: String,
     ) -> Result<Invoice, StoreError> {
-        self.record_payment(id, None, reference, "manual".into(), now)
+        // No actual date is known on this path: the ledger stamps `now` (#639).
+        self.record_payment(id, None, reference, "manual".into(), now, None)
     }
 
     /// Record a payment on the invoice ledger (#114), state check + write
@@ -252,6 +253,11 @@ impl Store {
     /// all-or-nothing (zero, over-balance, closed states) with no partial
     /// persistence. Settling the last cent flips to `Paid`; anything less
     /// parks at `PartlyPaid`.
+    ///
+    /// `received_at` (#639) is the actual date the money arrived when the
+    /// caller has one (a late entry); `None` keeps the historical behaviour
+    /// and stamps `now`. It lands on the ledger entry and, when the payment
+    /// settles the invoice, on `paid_at` — the days-to-pay/DSO record.
     pub fn record_payment(
         &self,
         id: Uuid,
@@ -259,9 +265,10 @@ impl Store {
         reference: String,
         method: String,
         now: Timestamp,
+        received_at: Option<Timestamp>,
     ) -> Result<Invoice, StoreError> {
         let _guard = self.write_lock()?;
-        self.record_payment_locked(id, amount, reference, method, now)
+        self.record_payment_locked(id, amount, reference, method, now, received_at)
     }
 
     fn record_payment_locked(
@@ -271,6 +278,7 @@ impl Store {
         reference: String,
         method: String,
         now: Timestamp,
+        received_at: Option<Timestamp>,
     ) -> Result<Invoice, StoreError> {
         let path = self.doc_path::<Invoice>(&id.to_string());
         let Some(mut invoice) = read_json::<Invoice>(&path)? else {
@@ -307,10 +315,14 @@ impl Store {
                 "payment of {amt} exceeds the balance of {balance}"
             )));
         }
+        // #639: the ledger records the *actual* payment date when the caller
+        // supplies one (a payment entered late must not rewrite history); the
+        // `now` stamp stays for every other audit field.
+        let received = received_at.unwrap_or(now);
         invoice.payments.push(crate::domain::InvoicePayment {
             id: uuid::Uuid::new_v4(),
             amount_minor: amt,
-            received_at: now,
+            received_at: received,
             reference: reference.clone(),
             method,
         });
@@ -318,7 +330,7 @@ impl Store {
         invoice.payment_reference = reference;
         if amt == balance {
             invoice.status = InvoiceStatus::Paid;
-            invoice.paid_at = Some(now);
+            invoice.paid_at = Some(received);
         } else {
             invoice.status = InvoiceStatus::PartlyPaid;
         }
@@ -782,6 +794,7 @@ mod txn_tests {
                 "a:1".into(),
                 "manual".into(),
                 Timestamp::now(),
+                None,
             )
             .unwrap();
         assert_eq!(p1.status, InvoiceStatus::PartlyPaid);
@@ -794,7 +807,8 @@ mod txn_tests {
                     Some(0),
                     "x".into(),
                     "manual".into(),
-                    Timestamp::now()
+                    Timestamp::now(),
+                    None,
                 )
                 .is_err()
         );
@@ -805,7 +819,8 @@ mod txn_tests {
                     Some(20_001),
                     "x".into(),
                     "manual".into(),
-                    Timestamp::now()
+                    Timestamp::now(),
+                    None,
                 )
                 .is_err()
         );
@@ -814,12 +829,79 @@ mod txn_tests {
             1
         );
         let p2 = store
-            .record_payment(inv.id, None, "a:2".into(), "bank".into(), Timestamp::now())
+            .record_payment(
+                inv.id,
+                None,
+                "a:2".into(),
+                "bank".into(),
+                Timestamp::now(),
+                None,
+            )
             .unwrap();
         assert_eq!(p2.status, InvoiceStatus::Paid);
         assert_eq!(p2.balance_minor(), 0);
         assert_eq!(p2.payments.len(), 2);
         assert!(p2.paid_at.is_some(), "final settlement stamps paid_at");
+    }
+
+    /// #639: an explicitly supplied actual payment date lands on the ledger
+    /// entry and — when the payment settles the invoice — on `paid_at`, so
+    /// days-to-pay stays truthful for late entries. `None` keeps stamping
+    /// `now` (the historical behaviour).
+    #[test]
+    fn an_actual_payment_date_stamps_the_ledger_and_paid_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("data")).unwrap();
+        let mut inv = invoice();
+        inv.total_minor = 30_000;
+        let inv = store.create_invoice(inv).unwrap();
+        issue_draft(&store, inv.id, String::new(), b"%PDF x").unwrap();
+        let received = utc_timestamp(2026, 1, 15, 0, 0, 0);
+        // Partly paid: the ledger keeps the actual date, `paid_at` stays nil.
+        let p1 = store
+            .record_payment(
+                inv.id,
+                Some(10_000),
+                "a:1".into(),
+                "manual".into(),
+                Timestamp::now(),
+                Some(received),
+            )
+            .unwrap();
+        assert_eq!(p1.status, InvoiceStatus::PartlyPaid);
+        assert_eq!(p1.payments[0].received_at.as_second(), received.as_second());
+        assert!(
+            p1.paid_at.is_none(),
+            "a partial payment never stamps paid_at"
+        );
+        // Full settlement: `paid_at` follows the ledger's actual date.
+        let settled = store
+            .record_payment(
+                inv.id,
+                None,
+                "a:2".into(),
+                "manual".into(),
+                Timestamp::now(),
+                Some(received),
+            )
+            .unwrap();
+        assert_eq!(settled.status, InvoiceStatus::Paid);
+        assert_eq!(settled.paid_at.unwrap().as_second(), received.as_second());
+        // Without an actual date the ledger keeps stamping `now`.
+        let dir2 = tempfile::tempdir().unwrap();
+        let store2 = Store::open(dir2.path().join("data")).unwrap();
+        let inv2 = invoice();
+        let inv2 = store2.create_invoice(inv2).unwrap();
+        issue_draft(&store2, inv2.id, String::new(), b"%PDF x").unwrap();
+        let before = Timestamp::now();
+        let stamped = store2
+            .record_payment(inv2.id, None, "a:1".into(), "manual".into(), before, None)
+            .unwrap();
+        assert_eq!(
+            stamped.payments[0].received_at.as_second(),
+            before.as_second()
+        );
+        assert_eq!(stamped.paid_at.unwrap().as_second(), before.as_second());
     }
 
     #[test]
@@ -857,6 +939,7 @@ mod txn_tests {
                 "a:1".into(),
                 "manual".into(),
                 Timestamp::now(),
+                None,
             )
             .unwrap();
         let wo = store
@@ -875,7 +958,8 @@ mod txn_tests {
                     Some(100),
                     "x".into(),
                     "manual".into(),
-                    Timestamp::now()
+                    Timestamp::now(),
+                    None,
                 )
                 .is_err()
         );

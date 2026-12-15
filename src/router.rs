@@ -176,6 +176,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/reports/profitability", get(api::profitability))
         .route("/reports/projects", get(api::project_profitability))
         .route("/reports/budgets", get(api::budget_report))
+        // Receivables aging (#637): admin tier like the invoice aggregates.
+        .route("/reports/receivables", get(api::receivables_report))
         .route(
             "/invoices",
             get(api::list_invoices).post(api::create_invoice),

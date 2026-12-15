@@ -31,7 +31,7 @@ pub use lifecycle::{
     PayInput, WriteOffInput, create_invoice, delete_invoice, get_invoice_handler,
     invoice_export_csv, invoice_report_handler, invoice_summary, invoice_timeline, issue_invoice,
     list_invoices, mark_invoice_sent, pay_invoice, preview_invoice, preview_invoice_pdf,
-    write_off_invoice,
+    receivables_report, write_off_invoice,
 };
 pub use manual::{
     InvoiceEditInput, InvoiceLineInput, ManualInvoiceInput, create_manual_invoice, revise_invoice,

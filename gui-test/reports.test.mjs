@@ -41,7 +41,7 @@ const fixture = (overrides = {}) => ({
 function setup() {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/reports' });
   const stub = `
-window.rp = { api, initReports, runReport, selectReport, REPORTS, state };
+window.rp = { api, initReports, runReport, selectReport, REPORTS, state, activeReportKey };
 `;
   dom.window.eval(`${app}\n${stub}`);
   dom.window.rp.initReports();
@@ -66,6 +66,59 @@ const unbilledFixture = (overrides = {}) => ({
   totals: [
     { currency: 'EUR', amount_minor: 12000 },
     { currency: 'USD', amount_minor: 9000 },
+  ],
+  ...overrides,
+});
+
+// The receivables payload (#637): two (customer, currency) cells, four open
+// invoices ordered most-overdue first with the undated one last, and the
+// per-currency totals (#186).
+const receivablesFixture = (overrides = {}) => ({
+  as_of: '2026-12-15',
+  rows: [
+    {
+      customer_id: 'c1', label: 'Late Co', currency: 'EUR',
+      not_due_minor: 0, d1_30_minor: 5000, d31_60_minor: 5000,
+      d61_90_minor: 0, d90_plus_minor: 5000, undated_minor: 2000,
+      outstanding_minor: 17000, invoice_count: 4, oldest_due_date: '2026-09-15',
+    },
+    {
+      customer_id: 'c2', label: 'Upfront Co', currency: 'USD',
+      not_due_minor: 10000, d1_30_minor: 0, d31_60_minor: 0,
+      d61_90_minor: 0, d90_plus_minor: 0, undated_minor: 0,
+      outstanding_minor: 10000, invoice_count: 1, oldest_due_date: '2026-12-15',
+    },
+  ],
+  invoices: [
+    {
+      id: 'i2', number: 'INV-0002', customer_id: 'c1', label: 'Late Co',
+      currency: 'EUR', issued_at: '2026-09-01T10:00:00Z', due_date: '2026-09-15',
+      days_overdue: 91, balance_minor: 5000, bucket: 'd90_plus',
+    },
+    {
+      id: 'i1', number: 'INV-0001', customer_id: 'c1', label: 'Late Co',
+      currency: 'EUR', issued_at: '2026-10-07T10:00:00Z', due_date: '2026-10-21',
+      days_overdue: 55, balance_minor: 5000, bucket: 'd31_60',
+    },
+    {
+      id: 'i5', number: 'INV-0005', customer_id: 'c1', label: 'Late Co',
+      currency: 'EUR', issued_at: '2026-12-01T10:00:00Z', due_date: '2026-12-05',
+      days_overdue: 10, balance_minor: 5000, bucket: 'd1_30',
+    },
+    {
+      id: 'i3', number: 'INV-0003', customer_id: 'c2', label: 'Upfront Co',
+      currency: 'USD', issued_at: '2026-12-15T09:00:00Z', due_date: '2026-12-15',
+      days_overdue: 0, balance_minor: 10000, bucket: 'not_due',
+    },
+    {
+      id: 'i4', number: 'INV-0004', customer_id: 'c1', label: 'Late Co',
+      currency: 'EUR', issued_at: '2026-08-01T10:00:00Z', due_date: null,
+      days_overdue: null, balance_minor: 2000, bucket: 'undated',
+    },
+  ],
+  totals: [
+    { currency: 'EUR', amount_minor: 17000 },
+    { currency: 'USD', amount_minor: 10000 },
   ],
   ...overrides,
 });
@@ -304,10 +357,153 @@ test('a report is a registry entry: the shell renders a new one without code cha
   dom.window.close();
 });
 
+// ------------------------------------------------------------ #637 ---
+
+test('members never see the admin-only receivables report (#637)', async () => {
+  const { dom, document, rp } = setup();
+  // jsdom's default is a member: state.isAdmin === false.
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-links .report-link')].map((b) => b.textContent),
+    ['Time by month', 'Unbilled time'],
+    'the rail offers no link whose load could only 403',
+  );
+  // A deep link to /reports/receivables resolves through selectReport(): it
+  // must refuse and fall back to the first report the member can see, so the
+  // panel never blanks on an admin-only payload.
+  assert.equal(rp.selectReport('receivables'), false,
+    'selecting an admin-only report as a member is refused');
+  assert.equal(rp.activeReportKey(), 'time-by-month',
+    'the fallback is the first visible report');
+  assert.equal(
+    document.querySelector('#report-links .report-link').getAttribute('aria-current'),
+    'page', 'the fallback report is marked as current');
+  dom.window.close();
+});
+
+test('the receivables report ages outstanding balances for admins (#637)', async () => {
+  const { dom, document, rp } = setup();
+  rp.state.isAdmin = true;
+  rp.initReports();
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-links .report-link')].map((b) => b.textContent),
+    ['Time by month', 'Unbilled time', 'Receivables',
+      'Project profitability', 'Profitability', 'Budgets', 'Invoice report'],
+    'the rail grows the admin-only report',
+  );
+
+  const requested = [];
+  rp.api.get = async (path) => { requested.push(path); return receivablesFixture(); };
+
+  rp.selectReport('receivables');
+  assert.equal(rp.activeReportKey(), 'receivables');
+  // An aging report answers "right now": the shared From/To controls hide and
+  // lose `required` (a hidden required date input would block Run in Chromium).
+  assert.equal(document.getElementById('report-from-field').hidden, true);
+  assert.equal(document.getElementById('report-to-field').hidden, true);
+  assert.equal(document.getElementById('report-from').required, false);
+  assert.equal(document.getElementById('report-to').required, false);
+
+  await rp.runReport();
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 2, {
+    message: 'the aging table to render',
+  });
+
+  assert.deepEqual(requested, ['/reports/receivables'],
+    'the load is a plain GET with no range parameters');
+  assert.equal(document.getElementById('csv-link').hidden, true,
+    'the aging report has no CSV export');
+  assert.equal(document.getElementById('report-chart-section').hidden, true,
+    'the aging matrix leads, not the monthly chart');
+
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-table-head th')].map((th) => th.textContent),
+    ['Customer', 'Currency', 'Not due', '1\u201330 days', '31\u201360 days',
+      '61\u201390 days', '90+ days', 'No due date', 'Outstanding', 'Invoices', 'Oldest due'],
+  );
+  const body = document.querySelector('#report-table tbody');
+  assert.equal(body.rows[0].cells[0].textContent, 'Late Co');
+  assert.equal(body.rows[0].cells[1].textContent, 'EUR');
+  assert.equal(body.rows[0].cells[2].textContent, '\u2014', 'an empty bucket reads as a dash');
+  assert.equal(body.rows[0].cells[3].textContent, '50.00');
+  assert.equal(body.rows[0].cells[4].textContent, '50.00');
+  assert.equal(body.rows[0].cells[7].textContent, '20.00');
+  assert.equal(body.rows[0].cells[8].textContent, '170.00');
+  assert.equal(body.rows[0].cells[9].textContent, '4');
+  assert.equal(body.rows[0].cells[10].textContent, '2026-09-15');
+  assert.equal(body.rows[1].cells[0].textContent, 'Upfront Co');
+  assert.equal(body.rows[1].cells[2].textContent, '100.00', 'not-due balances still count');
+
+  // The footer total stays per currency (#186) and sits under Outstanding.
+  const footCells = [...document.querySelectorAll('#report-table tfoot td')].map((td) => td.textContent);
+  assert.equal(footCells[7], 'EUR 170.00 \u00b7 USD 100.00');
+  assert.equal(footCells.filter((text) => text !== '').length, 1,
+    'only the Outstanding cell carries the total');
+  assert.equal(document.getElementById('report-total').textContent,
+    'As of 2026-12-15 \u00b7 EUR 170.00 \u00b7 USD 100.00 outstanding');
+  assert.equal(document.getElementById('report-empty').hidden, true);
+
+  // The drill-down: most overdue first, the undated invoice last with dashes
+  // where a day count would be a fabrication.
+  assert.equal(document.getElementById('report-invoices-section').hidden, false);
+  const invoices = document.querySelector('#report-invoices-table tbody');
+  assert.equal(invoices.rows.length, 5);
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-invoices-head th')].map((th) => th.textContent),
+    ['Invoice', 'Customer', 'Currency', 'Issued', 'Due', 'Days overdue', 'Balance', 'Bucket'],
+  );
+  assert.equal(invoices.rows[0].cells[0].textContent, 'INV-0002');
+  assert.equal(invoices.rows[0].cells[5].textContent, '91');
+  assert.equal(invoices.rows[0].cells[7].textContent, '90+ days');
+  assert.equal(invoices.rows[3].cells[0].textContent, 'INV-0003');
+  assert.equal(invoices.rows[3].cells[5].textContent, '0');
+  assert.equal(invoices.rows[3].cells[7].textContent, 'Not due');
+  assert.equal(invoices.rows[4].cells[0].textContent, 'INV-0004');
+  assert.equal(invoices.rows[4].cells[4].textContent, '\u2014', 'an undated invoice has no due date');
+  assert.equal(invoices.rows[4].cells[5].textContent, '\u2014', 'nor a day count');
+  assert.equal(invoices.rows[4].cells[7].textContent, 'No due date');
+
+  // The announcement is money-only: no fabricated "0.00 hours".
+  assert.match(document.getElementById('live-region').textContent,
+    /^Receivables: 2 rows, EUR 170\.00 \u00b7 USD 100\.00 outstanding\.$/);
+
+  // Switching back restores the range fields and hides the drill-down.
+  rp.api.get = async () => fixture();
+  document.getElementById('report-from').value = '2026-10-01';
+  document.getElementById('report-to').value = '2026-11-30';
+  rp.selectReport('time-by-month');
+  assert.equal(document.getElementById('report-from-field').hidden, false);
+  assert.equal(document.getElementById('report-from').required, true);
+  await rp.runReport();
+  await waitFor(() => document.getElementById('report-chart-section').hidden === false, {
+    message: 'the monthly chart section to return',
+  });
+  assert.equal(document.getElementById('report-invoices-section').hidden, true,
+    'the drill-down belongs to the receivables report only');
+  dom.window.close();
+});
+
+test('an empty receivables payload says so and hides every table (#637)', async () => {
+  const { dom, document, rp } = setup();
+  rp.state.isAdmin = true;
+  rp.initReports();
+  rp.api.get = async () => receivablesFixture({ rows: [], invoices: [], totals: [] });
+  rp.selectReport('receivables');
+  await rp.runReport();
+  await waitFor(() => document.getElementById('report-empty').hidden === false, {
+    message: 'the empty state to render',
+  });
+  assert.equal(document.getElementById('report-empty').textContent,
+    'No outstanding invoices as of 2026-12-15.');
+  assert.equal(document.getElementById('report-table').hidden, true);
+  assert.equal(document.getElementById('report-invoices-section').hidden, true);
+  assert.equal(document.getElementById('report-total').textContent, 'As of 2026-12-15');
+  dom.window.close();
+});
+
 // ------------------------------------------------- #638 admin money reports --
 
-const adminLabels = ['Time by month', 'Unbilled time', 'Project profitability',
-  'Profitability', 'Budgets', 'Invoice report'];
+const adminLabels = ['Time by month', 'Unbilled time', 'Receivables',
+  'Project profitability', 'Profitability', 'Budgets', 'Invoice report'];
 
 const projectProfitFixture = (overrides = {}) => ({
   rows: [

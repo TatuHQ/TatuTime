@@ -102,6 +102,21 @@ export const REPORTS = {
     },
     render: renderUnbilled,
   },
+  // Receivables (#637): what is outstanding per customer, aged by due date.
+  // Admin-only — the API route sits behind the admin tier — and an aging
+  // report answers "what is outstanding right now", so it carries no From/To
+  // range: `noRange` hides the shared controls and skips their validation.
+  receivables: {
+    label: 'Receivables',
+    icon: 'contact',
+    adminOnly: true,
+    noRange: true,
+    amountLabel: 'outstanding',
+    async load() {
+      return api.get('/reports/receivables');
+    },
+    render: renderReceivables,
+  },
   // #638: the admin-tier management reports. `adminOnly` hides them from
   // members (the API is admin-tier too: a member's deep link falls back to
   // the first visible report); `noRange` reports own no From/To bounds. The
@@ -182,50 +197,41 @@ function filterValues(report) {
 // and the URL (`/reports/<key>`) resolves back through selectReport().
 let activeKey = null;
 
-// #638: the management reports sit behind the admin tier (the API answers 403
-// for members), so they are invisible to a member's rail and a member deep
-// link into one falls back to the first visible report.
-const reportVisible = (report) => !report.adminOnly || state.isAdmin;
+// An admin-only report (receivables, #637) is invisible to members: the API
+// refuses them, so the rail must not offer a link that can only fail and a
+// deep link must fall back to the first report they can see.
+function reportVisible(report) {
+  return !(report.adminOnly && !state.isAdmin);
+}
 
-const visibleReportKeys = () =>
-  Object.keys(REPORTS).filter((key) => reportVisible(REPORTS[key]));
+function firstVisibleReportKey() {
+  return Object.keys(REPORTS).find((key) => reportVisible(REPORTS[key]))
+    ?? Object.keys(REPORTS)[0];
+}
 
 export function activeReportKey() {
-  if (REPORTS[activeKey] && reportVisible(REPORTS[activeKey])) return activeKey;
-  return visibleReportKeys()[0] ?? Object.keys(REPORTS)[0];
+  const report = REPORTS[activeKey];
+  return report && reportVisible(report) ? activeKey : firstVisibleReportKey();
 }
 
 function activeReport() {
   return REPORTS[activeReportKey()];
 }
 
-/// Show or hide the shared From/To bounds: a `noRange` report (Budgets, whose
-/// burn is a lifetime total) must not require — or appear to require — them.
-/// A hidden control is not a constraint-validation candidate, so the form
-/// submits without bounds.
-function syncRangeControls(report) {
-  const noRange = !!report.noRange;
-  for (const input of [$('report-from'), $('report-to')]) {
-    const field = input.closest('.filter-field');
-    if (field) field.hidden = noRange;
-  }
-}
-
-/// Select a report by registry key. Unknown keys — and admin-only keys a
-/// member cannot see — fall back to the first visible report so a stale
-/// bookmark never leaves the section blank (and never fetches a tier the
-/// caller cannot read). Selecting renders that report's controls; running is
-/// the caller's job (`refreshPanel` on the Reports tab, or a report link's
-/// click).
+/// Select a report by registry key. Unknown keys — and keys the current user
+/// may not see — fall back to the first visible report so a stale bookmark or
+/// a member deep link never leaves the section blank (and never selects a
+/// report whose load would 403). Selecting renders that report's controls;
+/// running is the caller's job (`refreshPanel` on the Reports tab, or a report
+/// link's click).
 export function selectReport(key) {
-  const candidate = REPORTS[key];
-  const known = !!candidate && reportVisible(candidate);
-  activeKey = known ? key : activeReportKey();
+  const known = !!REPORTS[key] && reportVisible(REPORTS[key]);
+  activeKey = known ? key : firstVisibleReportKey();
   // Mark the chosen report; the tab router clears the marker again when the
   // user leaves the Reports section (see `activate` in route.js).
   setReportCurrent(true);
   renderFilters(activeReport());
-  syncRangeControls(activeReport());
+  syncRangeVisibility();
   return known;
 }
 
@@ -243,6 +249,21 @@ export function setReportCurrent(current) {
 
 function range() {
   return { from: $('report-from').value, to: $('report-to').value };
+}
+
+// A no-range report (Receivables, Budgets) hides the shared From/To controls.
+// Their inputs also lose `required`: a hidden required date input still blocks
+// form submission in Chromium, which would make the Run button dead.
+function syncRangeVisibility() {
+  const noRange = !!activeReport().noRange;
+  for (const id of ['report-from-field', 'report-to-field']) {
+    const field = $(id);
+    if (field) field.hidden = noRange;
+  }
+  for (const id of ['report-from', 'report-to']) {
+    const input = $(id);
+    if (input) input.required = !noRange;
+  }
 }
 
 // ---------------------------------------------------------------- rendering --
@@ -449,6 +470,140 @@ function renderUnbilled(data, _range, values) {
     ? `${hours(data.total_hours)} h unbilled \u00b7 ${amounts}`
     : `${hours(data.total_hours)} h unbilled`;
   renderUnbilledTable(data);
+  if (data.rows.length === 0) {
+    $('report-chart').textContent = '';
+    $('report-legend').replaceChildren();
+  }
+}
+
+// ------------------------------------------------------------ receivables --
+
+/// The aging buckets in table order, labelled the way the contract names them
+/// (#637). The row's bucket fields are `<key>_minor`, so the column order and
+/// the drill-down's label map share this one list.
+const RECEIVABLES_BUCKETS = [
+  ['not_due', 'Not due'],
+  ['d1_30', '1\u201330 days'],
+  ['d31_60', '31\u201360 days'],
+  ['d61_90', '61\u201390 days'],
+  ['d90_plus', '90+ days'],
+  ['undated', 'No due date'],
+];
+
+const bucketLabel = (bucket) =>
+  RECEIVABLES_BUCKETS.find(([key]) => key === bucket)?.[1] || bucket;
+
+/// The aging matrix: one row per (customer, currency), one money cell per
+/// bucket, then the row's outstanding total. An empty bucket renders as an
+/// em-dash — a zero cell would read as "measured zero" where "nothing here"
+/// is the truth.
+function renderReceivablesTable(data) {
+  const table = $('report-table');
+  const head = $('report-table-head');
+  const body = table.querySelector('tbody');
+  const foot = table.querySelector('tfoot');
+  head.replaceChildren();
+  body.replaceChildren();
+  foot.replaceChildren();
+  head.appendChild(el('th', { attrs: { scope: 'col' }, text: 'Customer' }));
+  head.appendChild(el('th', { cls: 'num', attrs: { scope: 'col' }, text: 'Currency' }));
+  for (const [, label] of RECEIVABLES_BUCKETS) {
+    head.appendChild(el('th', { cls: 'num', attrs: { scope: 'col' }, text: label }));
+  }
+  head.appendChild(el('th', { cls: 'num', attrs: { scope: 'col' }, text: 'Outstanding' }));
+  head.appendChild(el('th', { cls: 'num', attrs: { scope: 'col' }, text: 'Invoices' }));
+  head.appendChild(el('th', { cls: 'num', attrs: { scope: 'col' }, text: 'Oldest due' }));
+
+  for (const row of data.rows) {
+    body.appendChild(el('tr', {}, [
+      el('th', { attrs: { scope: 'row' }, text: row.label }),
+      el('td', { cls: 'num', text: row.currency }),
+      ...RECEIVABLES_BUCKETS.map(([key]) => {
+        const minor = row[`${key}_minor`];
+        return el('td', { cls: 'num', text: minor ? formatMoney(minor) : '\u2014' });
+      }),
+      el('td', { cls: 'num', text: formatMoney(row.outstanding_minor) }),
+      el('td', { cls: 'num', text: String(row.invoice_count) }),
+      el('td', { cls: 'num', text: row.oldest_due_date || '\u2014' }),
+    ]));
+  }
+
+  // The total lives under Outstanding and stays per currency (#186): the
+  // buckets are per-customer splits of it, not totals of their own.
+  foot.appendChild(el('tr', {}, [
+    el('th', { attrs: { scope: 'row' }, text: 'Total' }),
+    el('td', {}),
+    ...RECEIVABLES_BUCKETS.map(() => el('td', {})),
+    el('td', { cls: 'num', text: moneyTotals(data.totals) || '\u2014' }),
+    el('td', {}),
+    el('td', {}),
+  ]));
+
+  const empty = $('report-empty');
+  empty.hidden = data.rows.length !== 0;
+  empty.textContent = `No outstanding invoices as of ${data.as_of}.`;
+  table.hidden = data.rows.length === 0;
+}
+
+/// The drill-down: every open invoice behind the matrix, most overdue first
+/// (the API's order). Undated invoices have no days-overdue figure, so their
+/// cell keeps an em-dash rather than a fabricated zero.
+function renderReceivablesInvoices(data) {
+  const section = $('report-invoices-section');
+  const table = $('report-invoices-table');
+  const head = $('report-invoices-head');
+  const body = table.querySelector('tbody');
+  head.replaceChildren();
+  body.replaceChildren();
+  for (const [label, cls] of [
+    ['Invoice', ''],
+    ['Customer', ''],
+    ['Currency', 'num'],
+    ['Issued', 'num'],
+    ['Due', 'num'],
+    ['Days overdue', 'num'],
+    ['Balance', 'num'],
+    ['Bucket', 'num'],
+  ]) {
+    head.appendChild(el('th', { cls, attrs: { scope: 'col' }, text: label }));
+  }
+  for (const invoice of data.invoices) {
+    body.appendChild(el('tr', {}, [
+      el('th', { attrs: { scope: 'row' }, text: invoice.number }),
+      el('td', { text: invoice.label }),
+      el('td', { cls: 'num', text: invoice.currency }),
+      el('td', {
+        cls: 'num',
+        text: invoice.issued_at ? invoice.issued_at.slice(0, 10) : '\u2014',
+      }),
+      el('td', { cls: 'num', text: invoice.due_date || '\u2014' }),
+      el('td', {
+        cls: 'num',
+        text: invoice.days_overdue == null ? '\u2014' : String(invoice.days_overdue),
+      }),
+      el('td', { cls: 'num', text: formatMoney(invoice.balance_minor) }),
+      el('td', { cls: 'num', text: bucketLabel(invoice.bucket) }),
+    ]));
+  }
+  const empty = $('report-invoices-empty');
+  empty.hidden = data.invoices.length !== 0;
+  section.hidden = data.invoices.length === 0;
+}
+
+function renderReceivables(data) {
+  // The aging matrix leads; the monthly chart has no place here (#637).
+  $('report-chart-section').hidden = true;
+  $('report-chart-title').textContent = 'Receivables';
+  $('report-chart-subtitle').textContent = '';
+  $('report-chart-note').textContent = '';
+  $('report-table-title').textContent = 'Aging by customer';
+  $('report-table').querySelector('caption').textContent = 'Receivables aging by customer';
+  const amounts = moneyTotals(data.totals);
+  $('report-total').textContent = amounts
+    ? `As of ${data.as_of} \u00b7 ${amounts} outstanding`
+    : `As of ${data.as_of}`;
+  renderReceivablesTable(data);
+  renderReceivablesInvoices(data);
   if (data.rows.length === 0) {
     $('report-chart').textContent = '';
     $('report-legend').replaceChildren();
@@ -722,7 +877,8 @@ async function runReportBody() {
   const report = REPORTS[key];
   if (!report) return;
   const bounds = range();
-  // A `noRange` report (Budgets) answers without bounds; the others need both.
+  // A `noRange` report (Receivables, Budgets) answers without From/To
+  // bounds; every other report still needs both.
   if (!report.noRange && (!bounds.from || !bounds.to)) return;
   const values = filterValues(report);
   const isCurrent = beginReportRun();
@@ -740,12 +896,17 @@ async function runReportBody() {
   } else {
     csv.hidden = true;
   }
+  // Every render starts from a clean panel: only the receivables report (#637)
+  // owns the invoice drill-down, so every other report hides it here and
+  // renderReceivables shows it again when the data belongs to it.
+  $('report-invoices-section').hidden = true;
   report.render(data, bounds, values);
   const count = data.rows?.length ?? 0;
   const amounts = moneyTotals(data.totals);
   const extra = amounts ? `, ${amounts} ${report.amountLabel || 'total'}` : '';
-  // The hours fragment belongs to the time reports only: a money report has
-  // no `total_hours`, and announcing "0.00 hours" for one would be a lie.
+  // The hours fragment belongs to the time reports only: money reports
+  // have no `total_hours`, and announcing "0.00 hours" for one would be
+  // a lie.
   const timePart = typeof data.total_hours === 'number'
     ? `, ${hours(data.total_hours)} hours`
     : '';
@@ -761,6 +922,7 @@ export function initReports() {
   const host = $('report-links');
   host.replaceChildren();
   for (const [key, report] of Object.entries(REPORTS)) {
+    // Members never see an admin-only report: the rail offers no link that can only fail.
     if (!reportVisible(report)) continue;
     const link = el('button', {
       type: 'button',
@@ -778,8 +940,10 @@ export function initReports() {
     });
     host.appendChild(link);
   }
+  // A member must never land on an admin-only report — not from a stale key,
+  // not from a deep link: fall back to the first report they can see.
   if (!REPORTS[activeKey] || !reportVisible(REPORTS[activeKey])) {
-    activeKey = visibleReportKeys()[0] ?? Object.keys(REPORTS)[0];
+    activeKey = firstVisibleReportKey();
   }
   selectReport(activeKey);
   const form = $('report-form');

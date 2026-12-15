@@ -324,6 +324,12 @@ pub struct PayInput {
     /// #114). Zero and over-balance are rejected without persisting.
     #[serde(default)]
     pub amount_minor: Option<u64>,
+    /// The actual date the money arrived (#639), `YYYY-MM-DD`. Kept as a
+    /// string so a blank can mean "omit" (= today) and so the handler — not
+    /// the extractor — owns the error: a malformed or future date is a 422
+    /// `validation_failed` naming `received_at`, without persistence.
+    #[serde(default)]
+    pub received_at: Option<String>,
 }
 
 /// Body for `POST /invoices/{id}/write-off` (#114).
@@ -336,6 +342,12 @@ pub struct WriteOffInput {
 /// Record a payment on an issued invoice (#27, #114): full balance by
 /// default, or a partial amount. A zero amount is a 422 (bad shape), an
 /// over-payment a 409 (bad state arithmetic) — both without persistence.
+///
+/// #639: `received_at` records the *actual* date the money arrived, so
+/// days-to-pay / DSO stay truthful when a payment is entered late. Absent or
+/// blank keeps the historical behaviour (the ledger stamps `now`); a
+/// malformed or future date is a 422 `validation_failed` on `received_at`,
+/// validated before any store write so nothing persists.
 pub async fn pay_invoice(
     State(app): State<AppState>,
     actor: AuthUser,
@@ -350,6 +362,34 @@ pub async fn pay_invoice(
             "must be greater than zero",
         )]));
     }
+    // #639: validate the actual payment date before any write. The field is
+    // named explicitly (the extractor's generic mapping cannot know a blank
+    // string means "omit"), and the refusal persists nothing.
+    let received_at = match input.received_at.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(text) => {
+            let invalid = || {
+                ApiError::validation(vec![FieldError::new(
+                    "received_at",
+                    "must be a date in YYYY-MM-DD form and not in the future",
+                )])
+            };
+            let date = CivilDate::strptime("%Y-%m-%d", text).map_err(|_| invalid())?;
+            if date > app.clock.today() {
+                return Err(invalid());
+            }
+            Some(date)
+        }
+    };
+    // The app's date→timestamp convention for all-day dates: midnight UTC
+    // (the same mapping the ICS reader in src/calendar.rs uses), so the
+    // ledger's `received_at`/`paid_at` read as the day itself.
+    let received = received_at.map(|date| {
+        date.at(0, 0, 0, 0)
+            .in_tz("UTC")
+            .expect("UTC is a valid timezone")
+            .timestamp()
+    });
     let now = app.clock.now();
     let invoice = match store_blocking("record_payment", &app.store, move |s| {
         s.record_payment(
@@ -358,6 +398,7 @@ pub async fn pay_invoice(
             input.reference,
             "manual".into(),
             now,
+            received,
         )
     })
     .await
@@ -476,6 +517,17 @@ pub async fn invoice_report_handler(
     let customers =
         store_blocking("list_customers", &app.store, move |s| s.list_customers()).await?;
     let report = report::invoice_report(&invoices, &customers, from, to);
+    Ok(Json(report).into_response())
+}
+
+/// `GET /api/reports/receivables` (#637): the receivables aging as of today —
+/// no range parameters, because an aging report always answers "what is
+/// outstanding right now". Admin tier like every other invoice aggregate.
+pub async fn receivables_report(State(app): State<AppState>) -> ApiResult {
+    let invoices = store_blocking("list_invoices", &app.store, move |s| s.list_invoices()).await?;
+    let customers =
+        store_blocking("list_customers", &app.store, move |s| s.list_customers()).await?;
+    let report = report::receivables(&invoices, &customers, app.clock.today());
     Ok(Json(report).into_response())
 }
 

@@ -822,6 +822,7 @@ async fn management_reports_are_admin_only() {
         "/api/reports/projects",
         "/api/reports/profitability",
         "/api/reports/budgets",
+        "/api/reports/receivables",
     ] {
         let (s, _, _) = raw(&app.router, "GET", path, None, Some(&member)).await;
         assert_eq!(s, StatusCode::FORBIDDEN, "{path} must be admin-only");
@@ -1806,4 +1807,212 @@ async fn invoice_panels_never_show_a_member_the_whole_register() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+// ---------------------------------------------------------------- #637 ---
+
+/// The documented aging boundaries, mirrored here so the contract test checks
+/// the payload against the spec instead of against the implementation.
+fn bucket_of_days(days: i64) -> &'static str {
+    if days <= 0 {
+        "not_due"
+    } else if days <= 30 {
+        "d1_30"
+    } else if days <= 60 {
+        "d31_60"
+    } else if days <= 90 {
+        "d61_90"
+    } else {
+        "d90_plus"
+    }
+}
+
+#[tokio::test]
+async fn receivables_report_ages_open_balances_as_of_today() {
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date();
+    let (app, _d) = app().await;
+
+    // A terms-less org template is what a legacy install holds: without it the
+    // seeded net_30 default would make every freshly issued invoice not-yet
+    // due, and the overdue side of the report could not be tested (#116).
+    let (s, _) = json_req(
+        &app,
+        "PUT",
+        "/api/admin/invoice-template",
+        Some(json!({"subject":"","body":"","footer":"","payment_terms":null})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Late Co: legacy net-14 from period_to → due 2026-10-21, in the past.
+    let late = new_customer(&app, "Late Co", "EUR", 6000).await;
+    let late_id = late["id"].as_str().unwrap();
+    new_project(&app, late_id, "P1", json!({"rate_minor": 6000})).await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(entry_body(late_id, "P1", json!(3), "2026-10-02")),
+    )
+    .await;
+    let (_, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":late_id,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+    let late_inv = inv["id"].as_str().unwrap().to_string();
+    let (s, issued) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{late_inv}/issue"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{issued}");
+    assert_eq!(issued["total_minor"], 18000);
+    assert_eq!(issued["due_date"], "2026-10-21");
+    // Half settled: the BALANCE, not the total, is the receivable (#114).
+    json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{late_inv}/pay"),
+        Some(json!({"reference":"half","amount_minor":8000})),
+    )
+    .await;
+
+    // Upfront Co: upon_receipt terms → due at issue, i.e. today → not due.
+    let (s, upfront) = json_req(
+        &app,
+        "POST",
+        "/api/customers",
+        Some(
+            json!({"name":"Upfront Co","currency":"USD","default_rate_minor":5000,
+                    "payment_terms":{"kind":"upon_receipt"}}),
+        ),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{upfront}");
+    let upfront_id = upfront["id"].as_str().unwrap();
+    new_project(
+        &app,
+        upfront_id,
+        "P1",
+        json!({"rate_minor": 5000, "currency": "USD"}),
+    )
+    .await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(entry_body(upfront_id, "P1", json!(2), "2026-10-03")),
+    )
+    .await;
+    let (_, inv2) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":upfront_id,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+    let (s, issued2) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{}/issue", inv2["id"].as_str().unwrap()),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{issued2}");
+    assert_eq!(issued2["due_date"], today.to_string());
+
+    // Drafty Co: a draft is not billable yet and never joins the report.
+    let drafty = new_customer(&app, "Drafty Co", "EUR", 6000).await;
+    let drafty_id = drafty["id"].as_str().unwrap();
+    new_project(&app, drafty_id, "P1", json!({"rate_minor": 6000})).await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(entry_body(drafty_id, "P1", json!(1), "2026-10-04")),
+    )
+    .await;
+    json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":drafty_id,"from":"2026-10-01","to":"2026-10-07"})),
+    )
+    .await;
+
+    let (s, rep) = json_req(&app, "GET", "/api/reports/receivables", None).await;
+    assert_eq!(s, StatusCode::OK, "{rep}");
+    assert_eq!(rep["as_of"], today.to_string());
+
+    // Two rows: one per (customer, currency); the draft's customer is absent.
+    let rows = rep["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rep}");
+    assert!(rows.iter().all(|r| r["label"] != "Drafty Co"));
+    let late_row = rows.iter().find(|r| r["label"] == "Late Co").unwrap();
+    assert_eq!(late_row["currency"], "EUR");
+    assert_eq!(late_row["outstanding_minor"], 10000); // 18000 - 8000 partial
+    assert_eq!(late_row["invoice_count"], 1);
+    let upfront_row = rows.iter().find(|r| r["label"] == "Upfront Co").unwrap();
+    assert_eq!(upfront_row["currency"], "USD");
+    assert_eq!(upfront_row["outstanding_minor"], 10000); // 2h * 50.00
+    assert_eq!(upfront_row["invoice_count"], 1);
+
+    // The drill-down: most overdue first, and every figure agrees with the
+    // day count between the due date and today.
+    let invoices = rep["invoices"].as_array().unwrap();
+    assert_eq!(invoices.len(), 2, "{rep}");
+    assert!(invoices.iter().all(|i| i["label"] != "Drafty Co"));
+    assert_eq!(invoices[0]["label"], "Late Co");
+    assert_eq!(invoices[0]["number"], "INV-0001");
+    let due =
+        jiff::civil::Date::strptime("%Y-%m-%d", invoices[0]["due_date"].as_str().unwrap()).unwrap();
+    let days = i64::from((today - due).get_days());
+    assert!(
+        days > 0,
+        "a 2026-10-21 due date must be overdue at run time"
+    );
+    assert_eq!(invoices[0]["days_overdue"], days);
+    assert_eq!(invoices[0]["bucket"], bucket_of_days(days));
+    assert_eq!(invoices[0]["balance_minor"], 10000);
+    assert!(invoices[0]["issued_at"].is_string());
+    assert_eq!(invoices[1]["label"], "Upfront Co");
+    assert_eq!(invoices[1]["days_overdue"], 0);
+    assert_eq!(invoices[1]["bucket"], "not_due");
+    assert_eq!(invoices[1]["due_date"], today.to_string());
+    assert_eq!(invoices[1]["balance_minor"], 10000);
+
+    // Totals stay per currency (#186) and reconcile with the dashboard
+    // summary's outstanding map (#114).
+    let totals = rep["totals"].as_array().unwrap();
+    assert_eq!(totals.len(), 2, "{rep}");
+    let eur = totals.iter().find(|t| t["currency"] == "EUR").unwrap();
+    let usd = totals.iter().find(|t| t["currency"] == "USD").unwrap();
+    assert_eq!(eur["amount_minor"], 10000);
+    assert_eq!(usd["amount_minor"], 10000);
+    let (s, summary) = json_req(&app, "GET", "/api/invoices/summary", None).await;
+    assert_eq!(s, StatusCode::OK, "{summary}");
+    assert_eq!(
+        summary["outstanding"].as_object().unwrap().len(),
+        totals.len(),
+        "every outstanding currency has a receivables total: {summary}"
+    );
+    for total in totals {
+        assert_eq!(
+            total["amount_minor"],
+            summary["outstanding"][total["currency"].as_str().unwrap()],
+            "{} must agree with the dashboard outstanding",
+            total["currency"]
+        );
+    }
+
+    // Anonymous is refused before any data is read.
+    let (status, _) = anon_req(&app, "GET", "/api/reports/receivables", None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
