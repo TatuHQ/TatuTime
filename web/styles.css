@@ -643,10 +643,9 @@ button.danger {
      so the dialog dismiss buttons that already wore it render identically.
    - `.btn-danger` — the outlined destructive: the skin the invoice preview's
      danger pair wore via `.ip-side-col button.danger` (now retired), lifted
-     out of that descendant rule. It is NOT the solid Vanilla
-     `p-button--negative` fill — migrating that button would be a visual
-     change, so it keeps its class until a design PR decides the destructive
-     taxonomy (#633 item 1). The old `danger` class also matched
+     out of that descendant rule. `#import-discard` now wears `.btn-danger`
+     (#633 item 1) rather than the solid Vanilla `p-button--negative` fill.
+     The old `danger` class also matched
      `button.link, button.danger { min-height: 2rem }`; these controls'
      natural height (36px) exceeds 2rem, so that floor never bound and
      `.btn-danger` does not restate it. */
