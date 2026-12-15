@@ -2027,6 +2027,10 @@ dialog.p-modal::backdrop {
    gap: .5rem;
 }
 
+.p-modal__footer {
+   justify-content: flex-end;
+}
+
 /* --------------------------------- timesheet section + Day|Week segment -- #107 */
 .ts-head {
    /* Heading slot: the section's create action sits left, the view segments
