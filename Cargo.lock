@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "tatu-time"
-version = "0.2.76"
+version = "0.2.77"
 dependencies = [
  "aes-gcm",
  "argon2",

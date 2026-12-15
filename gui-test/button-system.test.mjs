@@ -158,3 +158,12 @@ test('the decorator keeps the pre-rename class composition (#633)', () => {
     assert.ok(!link.classList.contains('p-button'), 'link/danger buttons still skip the neutral skin');
     dom.window.close();
 });
+
+// #633 item 4: the Day/Week/Calendar `.day-nav` stepper buttons join the other
+// period controls (`.invoice-period-nav button`, `.navigation-control`) at
+// 2.75rem (44px) instead of the 40px outlier they used to declare.
+test('the .day-nav stepper buttons are the canonical 44px box (#633 item 4)', () => {
+    // #633 item 4: the desktop `.day-nav button` rule declares the 44px box.
+    assert.match(css, /\.day-nav button\s*\{[^}]*width:\s*2\.75rem;[^}]*height:\s*2\.75rem;/,
+        '.day-nav button declares the 2.75rem (44px) stepper box');
+});
