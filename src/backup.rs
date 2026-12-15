@@ -208,7 +208,10 @@ pub fn create(root: &Path, out: &Path) -> Result<usize, BackupError> {
 /// between the two renames rolls the old tree back into place. A restore is
 /// therefore all-or-nothing: the restored data dir is exactly the archive
 /// (`--force` included — files absent from the archive do not survive), never
-/// a mixed union of old and new state a crash could leave half-published.
+/// a mixed union of old and new state a crash could leave half-published. A
+/// crash between the two renames parks the old tree in the aside folder; the
+/// next restore puts it back before anything else, so a failed retry can
+/// never destroy the pre-restore data.
 ///
 /// Refusals: the server holds `<data>/.server.lock` for its whole process
 /// lifetime, and the restore refuses while that lock is taken — the old code
@@ -239,44 +242,80 @@ pub fn restore(in_path: &Path, target: &Path, force: bool) -> Result<Vec<String>
         .unwrap_or_else(|| PathBuf::from("."));
     let staging = parent.join(format!(".{}.restoring", name.to_string_lossy()));
     let aside = parent.join(format!(".{}.restoring.old", name.to_string_lossy()));
+    // The predictable sibling names are this function's machinery: refuse to
+    // run over something that is not a folder rather than delete an unrelated
+    // collision.
+    for transient in [&staging, &aside] {
+        if transient.exists() && !transient.is_dir() {
+            return Err(BackupError::Io(format!(
+                "{} exists and is not a directory; refusing to remove it",
+                transient.display()
+            )));
+        }
+    }
+
+    // Crash recovery (#613 review): a previous run may have been killed
+    // between the two renames of the swap, leaving the target missing and the
+    // old tree parked in `aside` — the only copy of the pre-restore data. Put
+    // it back before anything else, so no failure of this run can destroy it.
+    // (`create_dir_all` below would otherwise mask the missing target and
+    // turn the parked tree into the "both exist" case.)
+    if !target.exists() && aside.exists() {
+        std::fs::rename(&aside, target)?;
+    }
+    // An aside beside an existing target means a previous swap completed: the
+    // old tree it parked was already destined for removal.
+    let clear_aside = target.exists();
 
     let target_existed = target.exists();
     std::fs::create_dir_all(target)?;
     // Never unpack under a live server: refuse while the process-lifetime
     // `.server.lock` is held. The handle is released when this function
-    // returns; the lock file itself stays (the server owns it).
-    let _server = crate::acquire_server_lock(target).map_err(|_| BackupError::ServerRunning)?;
+    // returns; the lock file itself stays (the server owns it). Contention is
+    // the refusal; any other failure (permissions, read-only fs) is an I/O
+    // error, not "server running" (#613 review).
+    let _server = match crate::acquire_server_lock_typed(target) {
+        Ok(file) => file,
+        Err(crate::ServerLockError::Held) => return Err(BackupError::ServerRunning),
+        Err(crate::ServerLockError::Io(error)) => return Err(BackupError::Io(error.to_string())),
+    };
     // Keep the store's write lock too: refuse a write in flight, block new
     // ones for the duration (#18 seam; the server is already refused above,
     // this is belt-and-braces against any other lock holder).
     let _lock = acquire_lock(target)?;
 
-    // Stale leftovers from a crashed run: both are transient machinery this
-    // function owns, and their contents were destined for removal anyway.
-    let _ = std::fs::remove_dir_all(&staging);
-    let _ = std::fs::remove_dir_all(&aside);
-    std::fs::create_dir_all(&staging)?;
-
-    let src = std::fs::File::open(in_path)?;
-    let mut gz = GzDecoder::new(src);
-    let mut notes = Vec::new();
-
-    // 1) manifest (first entry)
-    let manifest = match tar_read(&mut gz)? {
-        Some((name, bytes)) if sanitize(&name)? == "manifest.json" => {
-            serde_json::from_slice::<Manifest>(&bytes)
-                .map_err(|e| BackupError::Corrupt(e.to_string()))?
+    // Everything below runs under one cleanup guard: from here on this run
+    // owns the data dir, so any failure — a staging folder it cannot create,
+    // an archive it cannot open, a manifest or checksum that does not verify
+    // — must leave the target exactly as it was: staging removed and, for a
+    // data dir that did not exist before, nothing left behind.
+    let verified = (|| -> Result<(Vec<String>, bool), BackupError> {
+        // Stale leftovers from a crashed run: both are transient machinery
+        // this function owns, and their contents were destined for removal
+        // anyway.
+        let _ = std::fs::remove_dir_all(&staging);
+        if clear_aside {
+            let _ = std::fs::remove_dir_all(&aside);
         }
-        Some(_) => {
-            return Err(BackupError::Corrupt("manifest.json must be first".into()));
-        }
-        None => return Err(BackupError::Corrupt("empty archive".into())),
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut had_vault = false;
+        std::fs::create_dir_all(&staging)?;
 
-    // 2) stream + verify each body
-    let result = (|| -> Result<(), BackupError> {
+        let src = std::fs::File::open(in_path)?;
+        let mut gz = GzDecoder::new(src);
+        let mut notes = Vec::new();
+
+        // 1) manifest (first entry)
+        let manifest = match tar_read(&mut gz)? {
+            Some((name, bytes)) if sanitize(&name)? == "manifest.json" => {
+                serde_json::from_slice::<Manifest>(&bytes)
+                    .map_err(|e| BackupError::Corrupt(e.to_string()))?
+            }
+            Some(_) => return Err(BackupError::Corrupt("manifest.json must be first".into())),
+            None => return Err(BackupError::Corrupt("empty archive".into())),
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut had_vault = false;
+
+        // 2) stream + verify each body
         while let Some((name, mut copy)) = tar_read_stream(&mut gz)? {
             let rel = sanitize(&name)?;
             let entry = manifest
@@ -318,16 +357,19 @@ pub fn restore(in_path: &Path, target: &Path, force: bool) -> Result<Vec<String>
                 )));
             }
         }
-        Ok(())
+        Ok((notes, had_vault))
     })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&staging);
-        if !target_existed {
-            // The data dir did not exist before: leave nothing behind.
-            abandon_fresh_target(target);
+    let (mut notes, had_vault) = match verified {
+        Ok(pair) => pair,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            if !target_existed {
+                // The data dir did not exist before: leave nothing behind.
+                abandon_fresh_target(target);
+            }
+            return Err(e);
         }
-        return Err(e);
-    }
+    };
 
     // 3) publish: one atomic swap of the whole tree (#613). The old code
     // renamed files one at a time with no rollback, so a crash, ENOSPC or
@@ -375,11 +417,26 @@ pub fn restore(in_path: &Path, target: &Path, force: bool) -> Result<Vec<String>
 /// not fatal (the new tree is already in place and correct); it is logged,
 /// and the next restore clears the leftover.
 fn publish_swap(target: &Path, staging: &Path, aside: &Path) -> Result<(), BackupError> {
-    std::fs::rename(target, aside)?;
-    if let Err(e) = std::fs::rename(staging, target) {
+    publish_swap_with(target, staging, aside, &std_fs_rename)
+}
+
+fn std_fs_rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+/// [`publish_swap`] with the renames injected, so the rollback branch can be
+/// tested without racing the real filesystem (#613 review).
+fn publish_swap_with(
+    target: &Path,
+    staging: &Path,
+    aside: &Path,
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), BackupError> {
+    rename(target, aside)?;
+    if let Err(e) = rename(staging, target) {
         // The old tree is still on disk in `aside`: put it back so the
         // target survives the failed publish untouched.
-        return match std::fs::rename(aside, target) {
+        return match rename(aside, target) {
             Ok(()) => Err(BackupError::Io(e.to_string())),
             Err(rollback) => Err(BackupError::Io(format!(
                 "{e}; the rollback failed too ({rollback}): the previous data dir \
@@ -1445,10 +1502,149 @@ mod tests {
             "no stray staging folder"
         );
 
+        // A missing archive path leaves nothing behind either: the open
+        // failure runs through the same cleanup guard as verification.
+        let dst2 = hold.path().join("fresh2");
+        assert!(matches!(
+            restore(&hold.path().join("nope.tar.gz"), &dst2, false),
+            Err(BackupError::Io(_))
+        ));
+        assert!(
+            !dst2.exists(),
+            "a missing archive leaves nothing behind either"
+        );
+
         // The untouched path still works: a clean archive restores into the
         // missing dir.
         restore(&archive, &dst, false).unwrap();
         assert!(dst.join("users.json").is_file());
+    }
+
+    /// #613 review (blocker): a crash between the two renames leaves the
+    /// target missing and the old tree parked in the aside folder — the only
+    /// copy of the pre-restore data. A retry must recover the parked tree
+    /// first: a failed retry (corrupt archive) must not destroy it.
+    #[test]
+    fn a_retry_recovers_the_parked_tree_before_verifying() {
+        let hold = tempfile::tempdir().unwrap();
+        let target = hold.path().join("data");
+        let staging = hold.path().join(".data.restoring");
+        let aside = hold.path().join(".data.restoring.old");
+        // The crash state: target missing, aside holds the pre-restore data,
+        // a partial staging folder is left behind.
+        std::fs::create_dir_all(aside.join("keep")).unwrap();
+        std::fs::write(aside.join("keep/old.json"), b"old").unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("partial.json"), b"partial").unwrap();
+
+        // A valid archive whose first entry is not the manifest: the retry
+        // fails while reading the manifest, after the parked tree was
+        // already recovered.
+        let bad = hold.path().join("bad.tar.gz");
+        let mut plain = Vec::new();
+        {
+            let mut g = GzEncoder::new(&mut plain, Compression::default());
+            tar_write(&mut g, "not-manifest.json", b"{}").unwrap();
+            tar_finish(&mut g).unwrap();
+            g.finish().unwrap();
+        }
+        std::fs::write(&bad, plain).unwrap();
+        let err = restore(&bad, &target, true).unwrap_err();
+        assert!(
+            matches!(err, BackupError::Corrupt(_)),
+            "unexpected error: {err}"
+        );
+        assert!(
+            target.join("keep/old.json").is_file(),
+            "the parked tree was recovered before anything else"
+        );
+        assert!(
+            !staging.exists(),
+            "the failed retry removed its staging folder"
+        );
+    }
+
+    /// The same crash state, but the retry succeeds: the recovered pre-restore
+    /// tree is replaced by the archive exactly, with no mixing and no
+    /// transient leftovers.
+    #[test]
+    fn a_successful_retry_after_a_crash_replaces_the_tree() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("out.tar.gz");
+        create(src.path(), &archive).unwrap();
+
+        let target = hold.path().join("data");
+        let staging = hold.path().join(".data.restoring");
+        let aside = hold.path().join(".data.restoring.old");
+        // The crash state: target missing, old tree parked.
+        std::fs::create_dir_all(aside.join("keep")).unwrap();
+        std::fs::write(aside.join("keep/old.json"), b"old").unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("partial.json"), b"partial").unwrap();
+
+        restore(&archive, &target, true).unwrap();
+
+        assert!(
+            target.join("users.json").is_file(),
+            "the archive is installed"
+        );
+        assert!(
+            !target.join("keep").exists(),
+            "the recovered pre-restore tree does not mix into the restored one"
+        );
+        assert!(
+            !aside.exists() && !staging.exists(),
+            "no transient leftovers beside the target"
+        );
+    }
+
+    /// #613 review: the rollback branch of the swap. The publish rename fails
+    /// (injected — the real thing cannot be forced without racing the
+    /// filesystem); the old tree, intact in `aside`, is renamed back into
+    /// place and the target survives untouched.
+    #[test]
+    fn a_rollback_after_a_failed_publish_rename_leaves_the_target_intact() {
+        let hold = tempfile::tempdir().unwrap();
+        let target = hold.path().join("data");
+        let staging = hold.path().join(".data.restoring");
+        let aside = hold.path().join(".data.restoring.old");
+        std::fs::create_dir_all(target.join("keep")).unwrap();
+        std::fs::write(target.join("keep/old.json"), b"old").unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join("new.json"), b"new").unwrap();
+
+        // Real renames, except the second one (staging -> target), which
+        // fails the way ENOTEMPTY would if something recreated the target
+        // mid-swap.
+        let calls = std::cell::Cell::new(0u32);
+        let err = publish_swap_with(&target, &staging, &aside, &|from, to| {
+            let n = calls.get();
+            calls.set(n + 1);
+            if n == 1 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "injected publish failure",
+                ));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+        assert!(matches!(err, BackupError::Io(_)), "unexpected: {err}");
+        assert_eq!(calls.get(), 3, "the rollback rename was attempted");
+        assert!(
+            target.join("keep/old.json").is_file(),
+            "the old tree was rolled back into place"
+        );
+        assert!(
+            !aside.exists(),
+            "the aside is gone after a successful rollback"
+        );
+        assert!(
+            staging.join("new.json").is_file(),
+            "staging survives for the caller to clean up"
+        );
     }
 
     /// #613: a publish that cannot start (here: a stale `aside` the rename

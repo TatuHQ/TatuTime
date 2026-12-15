@@ -75,7 +75,10 @@ A restore is all-or-nothing (#613): every file is verified into a staging folder
 beside the data directory first, then the old tree is renamed aside, the staging
 folder is renamed into its place, and the old tree is removed. A crash or error
 at any point leaves the previous data directory intact — the server never boots
-on a half-published mix. With `--force` the restored data directory is exactly
+on a half-published mix. A crash between the two renames parks the old tree in
+a `.restoring.old` folder beside the data directory; the next restore puts it
+back before anything else, so a failed retry never destroys the pre-restore
+data. With `--force` the restored data directory is exactly
 the archive: files that are not in it do not survive. The restore refuses to run
 while the server is up — it takes the same `<data>/.server.lock` the server
 holds for its whole lifetime, so stop the server (or scale it down) first.
