@@ -217,7 +217,7 @@
             <div class="dlg-actions">
               <button type="button" id="aw-prompt-open" data-positive="1" class="p-button--positive">Finish
                 setup</button>
-              <button type="button" id="aw-prompt-dismiss" class="p-button">Dismiss</button>
+              <button type="button" id="aw-prompt-dismiss" class="btn-secondary">Dismiss</button>
             </div>
           </div>
           <!-- No section H2 here: the masthead H1 already carries the tab name
@@ -247,7 +247,7 @@
                 <button type="button" id="timer-open" data-icon="play" aria-controls="timerbar"
                   aria-expanded="false">Start timer</button>
                 <span id="timer-display" class="timer-display" role="timer" hidden>00:00:00</span>
-                <button type="button" id="timer-stop" data-icon="stop" class="secondary" hidden>Stop</button>
+                <button type="button" id="timer-stop" data-icon="stop" class="btn-secondary" hidden>Stop</button>
                 <button type="button" id="timer-discard" class="link" hidden>Discard</button>
               </div>
               <nav class="day-nav" aria-label="Change day">
@@ -292,7 +292,7 @@
               </tfoot>
             </table>
             <div class="copy-bar p-card p-card--muted">
-              <button type="button" id="copy-previous" class="secondary" data-icon="copy">Copy from previous
+              <button type="button" id="copy-previous" class="btn-secondary" data-icon="copy">Copy from previous
                 day</button>
               <ul id="copy-rows" class="copy-rows" aria-label="Projects copied from an earlier day"></ul>
             </div>
@@ -344,7 +344,7 @@
                   <footer class="buttons p-modal__footer">
                     <button data-positive="1" type="submit" id="entry-save" class="p-button--positive">Save
                       entry</button>
-                    <button type="button" class="p-button" id="entry-cancel">Cancel</button>
+                    <button type="button" class="btn-secondary" id="entry-cancel">Cancel</button>
                   </footer>
                 </form>
               </div>
@@ -374,8 +374,8 @@
               </table>
             </div>
             <div class="week-controls p-card p-card--muted">
-              <button type="button" id="week-add-row" class="secondary" data-icon="plus">Add row</button>
-              <button type="button" id="week-copy-previous" class="secondary" data-icon="copy">Copy from previous
+              <button type="button" id="week-add-row" class="btn-secondary" data-icon="plus">Add row</button>
+              <button type="button" id="week-copy-previous" class="btn-secondary" data-icon="copy">Copy from previous
                 week</button>
             </div>
 
@@ -409,7 +409,7 @@
                   <footer class="buttons p-modal__footer">
                     <button data-positive="1" type="submit" id="week-row-save" class="p-button--positive">Add
                       row</button>
-                    <button type="button" class="p-button" id="week-row-cancel">Cancel</button>
+                    <button type="button" class="btn-secondary" id="week-row-cancel">Cancel</button>
                   </footer>
                 </form>
               </div>
@@ -622,7 +622,7 @@
                   <input type="date" id="report-to" required>
                 </div>
                 <div id="report-filters" class="report-extra-filters"></div>
-                <button data-positive="1" type="submit" class="secondary">Run</button>
+                <button data-positive="1" type="submit" class="btn-secondary">Run</button>
                 <a id="csv-link" class="button-link" href="#" download="timesheet.csv" hidden>Download CSV</a>
               </form>
             </div>
@@ -694,7 +694,7 @@
           <div class="ts-head">
             <div class="hierarchy-actions" role="group" aria-label="Invoice actions">
               <button type="button" id="invoice-new" data-icon="plus" data-positive="1">Invoice</button>
-              <button type="button" id="manual-new" class="secondary" data-icon="plus">Manual Invoice</button>
+              <button type="button" id="manual-new" class="btn-secondary" data-icon="plus">Manual Invoice</button>
             </div>
           </div>
           <!-- #135: the draft/issued/paid status line that used to head the left-hand
@@ -1118,9 +1118,9 @@
                   <tbody></tbody>
                 </table>
               </div>
-              <div class="buttons"><button type="button" id="ed-add" class="secondary" data-icon="plus">Add
+              <div class="buttons"><button type="button" id="ed-add" class="btn-secondary" data-icon="plus">Add
                   item</button>
-                <button type="button" id="ed-import" class="secondary" data-icon="history">Import tracked work</button>
+                <button type="button" id="ed-import" class="btn-secondary" data-icon="history">Import tracked work</button>
               </div>
               <div class="invoice-editor-adjustments">
                 <div class="p-form__group"><label class="p-form__label" for="ed-discount">Discount %</label><input
@@ -1140,7 +1140,7 @@
               </div>
               <footer class="buttons p-modal__footer">
                 <button type="button" id="ed-save" data-positive="1">Save draft</button>
-                <button type="button" id="ed-preview" class="secondary" data-icon="file">Save &amp; preview</button>
+                <button type="button" id="ed-preview" class="btn-secondary" data-icon="file">Save &amp; preview</button>
                 <button type="button" id="ed-cancel" class="btn-secondary">Cancel</button>
               </footer>
             </div>
@@ -1499,7 +1499,7 @@
                         <p class="p-form-validation__message" id="user-error" role="alert" hidden></p>
                       </div>
                       <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="user-save"
-                          class="p-button--positive">Add user</button><button type="button" class="p-button"
+                          class="p-button--positive">Add user</button><button type="button" class="btn-secondary"
                           id="user-cancel">Cancel</button></footer>
                     </form>
                   </div>
@@ -1520,7 +1520,7 @@
                       </div>
                       <footer class="buttons p-modal__footer"><button data-positive="1" type="submit"
                           class="p-button--positive">Change password</button><button type="button"
-                          id="user-password-cancel" class="p-button">Cancel</button></footer>
+                          id="user-password-cancel" class="btn-secondary">Cancel</button></footer>
                     </form>
                   </div>
                 </dialog>
@@ -1896,7 +1896,7 @@
                       </div>
                       <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="category-save"
                           class="p-button--positive">Add category</button><button type="button" id="category-cancel"
-                          class="p-button">Cancel</button></footer>
+                          class="btn-secondary">Cancel</button></footer>
                     </form>
                   </div>
                 </dialog>
@@ -2129,7 +2129,7 @@
                       label</label><input type="text" class="p-form__control" id="lb-amount-due" maxlength="40"
                       autocomplete="off" placeholder="Amount due"></div>
                 </fieldset>
-                <div class="buttons"><button type="button" id="lb-reset" class="secondary">Use built-in
+                <div class="buttons"><button type="button" id="lb-reset" class="btn-secondary">Use built-in
                     labels</button></div>
               </div>
             </div>
@@ -2261,7 +2261,7 @@
                   <p class="p-form-validation__message" id="item-error" role="alert" hidden></p>
                 </div>
                 <div class="buttons"><button data-positive="1" type="submit" id="item-save">Save item</button><button
-                    type="button" class="secondary" id="item-cancel" hidden>Cancel</button></div>
+                    type="button" class="btn-secondary" id="item-cancel" hidden>Cancel</button></div>
               </div>
             </form>
             <div class="p-card">
@@ -2428,8 +2428,8 @@
         </div>
         <p id="wz-status" role="status" aria-live="polite" class="p-form-help-text"></p>
         <div class="dlg-actions">
-          <button id="wz-later" class="p-button" type="button">Cancel</button>
-          <button id="wz-back" class="p-button" type="button">Back</button>
+          <button id="wz-later" class="btn-secondary" type="button">Cancel</button>
+          <button id="wz-back" class="btn-secondary" type="button">Back</button>
           <button id="wz-next" class="p-button--positive" type="button">Next</button>
         </div>
       </div>
@@ -2529,9 +2529,9 @@
         </div>
         <p id="aw-status" role="status" aria-live="polite" class="p-form-help-text"></p>
         <footer class="p-modal__footer">
-          <button type="button" id="aw-close" class="p-button">Close</button>
-          <button type="button" id="aw-skip" class="p-button" hidden>Set this up later</button>
-          <button type="button" id="aw-back" class="p-button" hidden>Back</button>
+          <button type="button" id="aw-close" class="btn-secondary">Close</button>
+          <button type="button" id="aw-skip" class="btn-secondary" hidden>Set this up later</button>
+          <button type="button" id="aw-back" class="btn-secondary" hidden>Back</button>
           <button type="button" id="aw-next" class="p-button--positive">Get started</button>
         </footer>
       </form>
@@ -2687,7 +2687,7 @@
           <p class="p-form-validation__message" id="customer-error" role="alert" hidden></p>
         </div>
         <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="customer-save"
-            class="p-button--positive">Add customer</button><button type="button" class="p-button"
+            class="p-button--positive">Add customer</button><button type="button" class="btn-secondary"
             id="customer-cancel">Cancel</button></footer>
       </form>
     </div>
@@ -2718,7 +2718,7 @@
           <p class="p-form-validation__message" id="project-error" role="alert" hidden></p>
         </div>
         <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="project-save"
-            class="p-button--positive">Add project</button><button type="button" class="p-button"
+            class="p-button--positive">Add project</button><button type="button" class="btn-secondary"
             id="project-cancel">Cancel</button></footer>
       </form>
     </div>
@@ -2746,7 +2746,7 @@
           <p class="p-form-validation__message" id="task-error" role="alert" hidden></p>
         </div>
         <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="task-save"
-            class="p-button--positive">Add task</button><button type="button" class="p-button"
+            class="p-button--positive">Add task</button><button type="button" class="btn-secondary"
             id="task-cancel">Cancel</button></footer>
       </form>
     </div>
@@ -2782,7 +2782,7 @@
                       </div>
                       <footer class="buttons p-modal__footer"><button id="reminders-save" data-positive="1" type="submit"
                           class="p-button--positive">Save</button><button type="button" id="reminders-cancel"
-                          class="p-button">Cancel</button></footer>
+                          class="btn-secondary">Cancel</button></footer>
                     </form>
                   </div>
                 </dialog>
