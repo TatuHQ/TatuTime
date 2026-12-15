@@ -215,9 +215,9 @@
             <p id="aw-prompt-text">Your organisation identity is still empty — invoices, emails and PDFs use the
               fallback name.</p>
             <div class="dlg-actions">
+              <button type="button" id="aw-prompt-dismiss" class="btn-secondary">Dismiss</button>
               <button type="button" id="aw-prompt-open" data-positive="1" class="p-button--positive">Finish
                 setup</button>
-              <button type="button" id="aw-prompt-dismiss" class="btn-secondary">Dismiss</button>
             </div>
           </div>
           <!-- No section H2 here: the masthead H1 already carries the tab name
@@ -342,9 +342,9 @@
                     <p class="p-form-validation__message" id="entry-error" role="alert" hidden></p>
                   </div>
                   <footer class="buttons p-modal__footer">
+                    <button type="button" class="btn-secondary" id="entry-cancel">Cancel</button>
                     <button data-positive="1" type="submit" id="entry-save" class="p-button--positive">Save
                       entry</button>
-                    <button type="button" class="btn-secondary" id="entry-cancel">Cancel</button>
                   </footer>
                 </form>
               </div>
@@ -407,9 +407,9 @@
                     <p class="p-form-validation__message" id="week-row-error" role="alert" hidden></p>
                   </div>
                   <footer class="buttons p-modal__footer">
+                    <button type="button" class="btn-secondary" id="week-row-cancel">Cancel</button>
                     <button data-positive="1" type="submit" id="week-row-save" class="p-button--positive">Add
                       row</button>
-                    <button type="button" class="btn-secondary" id="week-row-cancel">Cancel</button>
                   </footer>
                 </form>
               </div>
@@ -1139,9 +1139,9 @@
                 <p class="p-form-validation__message" id="ed-error" role="alert" hidden></p>
               </div>
               <footer class="buttons p-modal__footer">
-                <button type="button" id="ed-save" data-positive="1">Save draft</button>
-                <button type="button" id="ed-preview" class="btn-secondary" data-icon="file">Save &amp; preview</button>
                 <button type="button" id="ed-cancel" class="btn-secondary">Cancel</button>
+                <button type="button" id="ed-preview" class="btn-secondary" data-icon="file">Save &amp; preview</button>
+                <button type="button" id="ed-save" data-positive="1">Save draft</button>
               </footer>
             </div>
           </dialog>
@@ -1211,8 +1211,8 @@
               </div>
               <p class="p-form-help-text" id="send-email-result" role="status" aria-live="polite" hidden></p>
               <footer class="buttons p-modal__footer">
-                <button type="button" id="send-email-send" data-positive="1">Send</button>
                 <button type="button" class="btn-secondary" id="send-email-close">Cancel</button>
+                <button type="button" id="send-email-send" data-positive="1">Send</button>
               </footer>
             </div>
           </dialog>
@@ -1319,8 +1319,8 @@
                 <div class="p-form-validation is-error">
                   <p class="p-form-validation__message" id="expense-error" role="alert" hidden></p>
                 </div>
-                <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="expense-save">Save
-                    expense</button><button type="button" id="expense-cancel" class="btn-secondary">Cancel</button></footer>
+                <footer class="buttons p-modal__footer"><button type="button" id="expense-cancel" class="btn-secondary">Cancel</button><button data-positive="1" type="submit" id="expense-save">Save
+                    expense</button></footer>
               </form>
             </div>
           </dialog>
@@ -1339,8 +1339,8 @@
               </header>
               <div class="receipt-preview" id="receipt-preview"></div>
               <footer class="buttons p-modal__footer">
-                <button type="button" data-positive="1" id="receipt-download">Download</button>
                 <button type="button" class="btn-secondary" id="receipt-close">Close</button>
+                <button type="button" data-positive="1" id="receipt-download">Download</button>
               </footer>
             </div>
           </dialog>
@@ -1358,9 +1358,9 @@
                 <div class="p-form-validation is-error">
                   <p class="p-form-validation__message" id="expense-category-error" role="alert" hidden></p>
                 </div>
-                <footer class="buttons p-modal__footer"><button data-positive="1" type="submit">Add
-                    category</button><button type="button" id="expense-category-cancel"
-                    class="btn-secondary">Cancel</button></footer>
+                <footer class="buttons p-modal__footer"><button type="button" id="expense-category-cancel"
+                    class="btn-secondary">Cancel</button><button data-positive="1" type="submit">Add
+                    category</button></footer>
               </form>
             </div>
           </dialog>
@@ -1498,9 +1498,9 @@
                       <div class="p-form-validation is-error">
                         <p class="p-form-validation__message" id="user-error" role="alert" hidden></p>
                       </div>
-                      <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="user-save"
-                          class="p-button--positive">Add user</button><button type="button" class="btn-secondary"
-                          id="user-cancel">Cancel</button></footer>
+                      <footer class="buttons p-modal__footer"><button type="button" class="btn-secondary"
+                          id="user-cancel">Cancel</button><button data-positive="1" type="submit" id="user-save"
+                          class="p-button--positive">Add user</button></footer>
                     </form>
                   </div>
                 </dialog>
@@ -1518,9 +1518,9 @@
                       <div class="p-form-validation is-error">
                         <p class="p-form-validation__message" id="user-password-error" role="alert" hidden></p>
                       </div>
-                      <footer class="buttons p-modal__footer"><button data-positive="1" type="submit"
-                          class="p-button--positive">Change password</button><button type="button"
-                          id="user-password-cancel" class="btn-secondary">Cancel</button></footer>
+                      <footer class="buttons p-modal__footer"><button type="button"
+                          id="user-password-cancel" class="btn-secondary">Cancel</button><button data-positive="1" type="submit"
+                          class="p-button--positive">Change password</button></footer>
                     </form>
                   </div>
                 </dialog>
@@ -1894,9 +1894,9 @@
                       <div class="p-form-validation is-error">
                         <p class="p-form-validation__message" id="category-error" role="alert" hidden></p>
                       </div>
-                      <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="category-save"
-                          class="p-button--positive">Add category</button><button type="button" id="category-cancel"
-                          class="btn-secondary">Cancel</button></footer>
+                      <footer class="buttons p-modal__footer"><button type="button" id="category-cancel"
+                          class="btn-secondary">Cancel</button><button data-positive="1" type="submit" id="category-save"
+                          class="p-button--positive">Add category</button></footer>
                     </form>
                   </div>
                 </dialog>
@@ -2686,9 +2686,9 @@
         <div class="p-form-validation is-error">
           <p class="p-form-validation__message" id="customer-error" role="alert" hidden></p>
         </div>
-        <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="customer-save"
-            class="p-button--positive">Add customer</button><button type="button" class="btn-secondary"
-            id="customer-cancel">Cancel</button></footer>
+        <footer class="buttons p-modal__footer"><button type="button" class="btn-secondary"
+            id="customer-cancel">Cancel</button><button data-positive="1" type="submit" id="customer-save"
+            class="p-button--positive">Add customer</button></footer>
       </form>
     </div>
   </dialog>
@@ -2717,9 +2717,9 @@
         <div class="p-form-validation is-error">
           <p class="p-form-validation__message" id="project-error" role="alert" hidden></p>
         </div>
-        <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="project-save"
-            class="p-button--positive">Add project</button><button type="button" class="btn-secondary"
-            id="project-cancel">Cancel</button></footer>
+        <footer class="buttons p-modal__footer"><button type="button" class="btn-secondary"
+            id="project-cancel">Cancel</button><button data-positive="1" type="submit" id="project-save"
+            class="p-button--positive">Add project</button></footer>
       </form>
     </div>
   </dialog>
@@ -2745,9 +2745,9 @@
         <div class="p-form-validation is-error">
           <p class="p-form-validation__message" id="task-error" role="alert" hidden></p>
         </div>
-        <footer class="buttons p-modal__footer"><button data-positive="1" type="submit" id="task-save"
-            class="p-button--positive">Add task</button><button type="button" class="btn-secondary"
-            id="task-cancel">Cancel</button></footer>
+        <footer class="buttons p-modal__footer"><button type="button" class="btn-secondary"
+            id="task-cancel">Cancel</button><button data-positive="1" type="submit" id="task-save"
+            class="p-button--positive">Add task</button></footer>
       </form>
     </div>
   </dialog>
@@ -2780,9 +2780,9 @@
                       <div class="p-form-validation is-error">
                         <p class="p-form-validation__message" id="reminders-error" role="alert" hidden></p>
                       </div>
-                      <footer class="buttons p-modal__footer"><button id="reminders-save" data-positive="1" type="submit"
-                          class="p-button--positive">Save</button><button type="button" id="reminders-cancel"
-                          class="btn-secondary">Cancel</button></footer>
+                      <footer class="buttons p-modal__footer"><button type="button" id="reminders-cancel"
+                          class="btn-secondary">Cancel</button><button id="reminders-save" data-positive="1" type="submit"
+                          class="p-button--positive">Save</button></footer>
                     </form>
                   </div>
                 </dialog>

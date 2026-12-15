@@ -135,6 +135,9 @@ must not redesign the UI; put the fix in its own PR with a regression test.
   `window.alert`.
 - Dialogs are the shared native `<dialog>` (`#app-dialog`); focus return is
   installed by `initDialogFocusReturn()`. Keep Escape/Enter behaviour central.
+- A dialog dismiss button is `Cancel` when it abandons a form/editor, `Close`
+  when it merely dismisses a read-only dialog, and `Back` only for in-flow step
+  navigation (never as a dismiss).
 - **There is one dialog, so never open a second request while one is pending.**
   `showDialog` stores the resolver on the element; a silent overwrite leaves the
   first `await` hanging forever. Settle or queue the previous request; callers
