@@ -603,6 +603,45 @@ pub async fn profitability(State(app): State<AppState>, Query(q): Query<RangeQue
     Ok(Json(result).into_response())
 }
 
+/// Project-level profitability (#638): revenue vs cost, margin, billable hours
+/// and the realized hourly rate per project (customer + project code) and
+/// currency. Admin tier like the other management reports: members keep
+/// `/reports/summary`, never margins. Manual invoice lines and expenses that
+/// carry no resolvable project code roll into an honest Unassigned row per
+/// customer and currency.
+pub async fn project_profitability(
+    State(app): State<AppState>,
+    Query(q): Query<RangeQuery>,
+) -> ApiResult {
+    let (from, to) = q.dates()?;
+    let invoices =
+        store_blocking("project profit invoices", &app.store, |s| s.list_invoices()).await?;
+    let expenses =
+        store_blocking("project profit expenses", &app.store, |s| s.list_expenses()).await?;
+    let entries = store_blocking("project profit entries", &app.store, move |s| {
+        s.list_range(from, to)
+    })
+    .await?;
+    let customers = store_blocking("project profit customers", &app.store, |s| {
+        s.list_customers()
+    })
+    .await?;
+    let (projects, users) = gather_hierarchy(&app, &customers).await?;
+    let result = report::project_profit(
+        &invoices,
+        &expenses,
+        &entries,
+        report::ProfitContext {
+            customers: &customers,
+            projects: &projects,
+            users: &users,
+        },
+        from,
+        to,
+    );
+    Ok(Json(result).into_response())
+}
+
 /// Budget burn vs budget for budgeted projects (#30).
 pub async fn budget_report(State(app): State<AppState>) -> ApiResult {
     let customers = store_blocking("budget customers", &app.store, |s| s.list_customers()).await?;

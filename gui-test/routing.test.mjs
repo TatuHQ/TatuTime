@@ -106,6 +106,21 @@ test('a member deep link into a hidden admin panel falls back inside Settings', 
   dom.window.close();
 });
 
+test('#638: a member deep link into an admin report falls back to the first visible one', async () => {
+  const dom = await bootAt('http://localhost/reports/projects');
+  const { window, document } = dom.window;
+  assert.ok(tabSelected(document, 'tab-reports'), 'the Reports section still opens');
+  assert.equal(dom.window.location.pathname, '/reports/time-by-month',
+    'the URL follows the report that actually rendered');
+  const current = [...document.querySelectorAll('#report-links .report-link')]
+    .find((link) => link.getAttribute('aria-current') === 'page');
+  assert.equal(current?.textContent, 'Time by month',
+    'the fallback marks the first report the member can see');
+  assert.ok(!window.__apiCalls.some((path) => path.startsWith('/reports/projects')),
+    'the member session never fetches the admin-tier endpoint');
+  dom.window.close();
+});
+
 test('the hidden Approvals view falls back to the default route (#16 not yet implemented)', async () => {
   const dom = await bootAt('http://localhost/approvals');
   const { document } = dom.window;

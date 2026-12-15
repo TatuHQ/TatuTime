@@ -169,6 +169,10 @@ export const TAB_ROUTES = {
   'tab-reports': {
     'time-by-month': '/reports/time-by-month',
     unbilled: '/reports/unbilled',
+    projects: '/reports/projects',
+    profitability: '/reports/profitability',
+    budgets: '/reports/budgets',
+    invoices: '/reports/invoices',
   },
   'tab-settings': {
     'settings-tab-users': '/settings/users',

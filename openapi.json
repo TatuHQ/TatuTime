@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "TatuTime API",
-    "version": "0.2.75",
+    "version": "0.2.76",
     "license": {
       "name": "AGPL-3.0-or-later",
       "identifier": "AGPL-3.0-or-later"
@@ -38,7 +38,7 @@
     },
     {
       "name": "reports",
-      "description": "Read-only rollups of billable work - summary, monthly, unbilled, budgets, profitability - plus the per-entry CSV export."
+      "description": "Read-only rollups of billable work - summary, monthly, unbilled, budgets, profitability, project profitability - plus the per-entry CSV export."
     },
     {
       "name": "auth",
@@ -6109,6 +6109,117 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/reports/projects": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/FromParam"
+        },
+        {
+          "$ref": "#/components/parameters/ToParam"
+        }
+      ],
+      "get": {
+        "operationId": "projectProfitability",
+        "x-admin-only": true,
+        "tags": [
+          "reports"
+        ],
+        "summary": "Project profitability: revenue, cost, margin, hours and realized rate per project and currency",
+        "description": "Per project (customer + project code) and currency (#638): revenue is the sum of non-superseded, non-draft invoice line amounts of invoices overlapping the range, attributed by line project_code; cost is billable entries at each person's cost rate plus billable expenses dated in the range. Margin, billable hours (hundredths) and the integer realized rate (revenue_minor * 100 / hours_hundredths, truncated, null on zero hours) follow. Manual invoice lines and expenses whose project code is missing or unresolvable roll into an Unassigned row per customer and currency - the report never invents a project. Money is per currency; no FX is applied (#186).",
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "200": {
+            "description": "Project profitability rows.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "rows"
+                  ],
+                  "properties": {
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "customer_id",
+                          "customer",
+                          "project_code",
+                          "project",
+                          "currency",
+                          "revenue_minor",
+                          "cost_minor",
+                          "margin_minor",
+                          "hours_hundredths",
+                          "effective_rate_minor"
+                        ],
+                        "properties": {
+                          "customer_id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "customer": {
+                            "type": "string",
+                            "description": "Customer name; a dangling reference reads as \"(unknown customer)\" - the money stays visible, the label is never fabricated."
+                          },
+                          "project_code": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "The project code; null only on the Unassigned row."
+                          },
+                          "project": {
+                            "type": "string",
+                            "description": "Display label: \"CODE (Name)\" when the project resolves and carries a distinct name, else the code, else \"Unassigned\"."
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "revenue_minor": {
+                            "type": "integer",
+                            "description": "Non-superseded, non-draft invoice line amounts attributed to this project. Invoice-level tax and discount are document money and are never attributed."
+                          },
+                          "cost_minor": {
+                            "type": "integer",
+                            "description": "Billable entries at each person's cost rate (the profitability inclusion) plus billable expenses dated in the range, attributed by project code."
+                          },
+                          "margin_minor": {
+                            "type": "integer"
+                          },
+                          "hours_hundredths": {
+                            "type": "integer",
+                            "description": "Billable hours in hundredths."
+                          },
+                          "effective_rate_minor": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "description": "Realized rate: revenue_minor * 100 / hours_hundredths in minor units per hour, integer-truncated; null when there are no billable hours."
+                          }
+                        },
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           }
         }
       }

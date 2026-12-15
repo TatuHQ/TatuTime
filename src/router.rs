@@ -174,6 +174,7 @@ pub fn build_router(state: AppState) -> Router {
         // Management reporting (cost rates, budgets) is admin-only (review A4):
         // members see their own work via /reports/summary, not margins.
         .route("/reports/profitability", get(api::profitability))
+        .route("/reports/projects", get(api::project_profitability))
         .route("/reports/budgets", get(api::budget_report))
         .route(
             "/invoices",

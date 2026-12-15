@@ -41,7 +41,7 @@ const fixture = (overrides = {}) => ({
 function setup() {
   const dom = new JSDOM(html, { runScripts: 'outside-only', url: 'http://localhost/reports' });
   const stub = `
-window.rp = { api, initReports, runReport, selectReport, REPORTS };
+window.rp = { api, initReports, runReport, selectReport, REPORTS, state };
 `;
   dom.window.eval(`${app}\n${stub}`);
   dom.window.rp.initReports();
@@ -301,5 +301,191 @@ test('a report is a registry entry: the shell renders a new one without code cha
   });
   assert.equal(document.getElementById('report-filter-mode').value, 'a',
     'the new report receives its declared filter control');
+  dom.window.close();
+});
+
+// ------------------------------------------------- #638 admin money reports --
+
+const adminLabels = ['Time by month', 'Unbilled time', 'Project profitability',
+  'Profitability', 'Budgets', 'Invoice report'];
+
+const projectProfitFixture = (overrides = {}) => ({
+  rows: [
+    {
+      customer_id: 'c1', customer: 'TatuTime', project_code: 'P1', project: 'P1 (Main)',
+      currency: 'EUR', revenue_minor: 17000, cost_minor: 9000, margin_minor: 8000,
+      hours_hundredths: 200, effective_rate_minor: 8500,
+    },
+    {
+      customer_id: 'c1', customer: 'TatuTime', project_code: null, project: 'Unassigned',
+      currency: 'EUR', revenue_minor: 5000, cost_minor: 0, margin_minor: 5000,
+      hours_hundredths: 0, effective_rate_minor: null,
+    },
+  ],
+  ...overrides,
+});
+
+test('#638: the management reports are admin-only in the rail', async () => {
+  const { dom, document, rp } = setup();
+  const labels = () => [...document.querySelectorAll('#report-links .report-link')]
+    .map((b) => b.textContent);
+
+  // Members never see the admin tier, and a deep link into one falls back
+  // to the first visible report instead of fetching a tier they cannot read.
+  assert.deepEqual(labels(), ['Time by month', 'Unbilled time']);
+  assert.equal(rp.selectReport('profitability'), false,
+    'a member selecting an admin report is refused');
+  assert.equal(rp.selectReport('projects'), false);
+  assert.equal(document.querySelector('#report-links .report-link[aria-current="page"]').textContent,
+    'Time by month', 'the fallback marks the first visible report');
+
+  // The admin session sees all six, in registry order.
+  rp.state.isAdmin = true;
+  rp.initReports();
+  assert.deepEqual(labels(), adminLabels);
+  assert.equal(rp.selectReport('projects'), true,
+    'the admin can select the new report');
+  assert.equal(document.querySelector('#report-links .report-link[aria-current="page"]').textContent,
+    'Project profitability');
+  dom.window.close();
+});
+
+test('#638: project profitability leads with the exact table and per-currency totals', async () => {
+  const { dom, document, rp } = setup();
+  const requested = [];
+  rp.api.get = async (path) => { requested.push(path); return projectProfitFixture(); };
+  rp.state.isAdmin = true;
+  rp.initReports();
+  rp.selectReport('projects');
+  document.getElementById('report-from').value = '2026-10-01';
+  document.getElementById('report-to').value = '2026-11-30';
+  await rp.runReport();
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 2, {
+    message: 'the project rows to render',
+  });
+
+  assert.deepEqual(requested, ['/reports/projects?from=2026-10-01&to=2026-11-30']);
+  assert.equal(document.getElementById('report-chart-section').hidden, true,
+    'the money report leads with the table, not the monthly chart');
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-table-head th')].map((th) => th.textContent),
+    ['Customer', 'Project', 'Currency', 'Revenue', 'Cost', 'Margin', 'Hours', 'Effective rate'],
+  );
+  const body = document.querySelector('#report-table tbody');
+  assert.equal(body.rows[0].cells[0].textContent, 'TatuTime');
+  assert.equal(body.rows[0].cells[1].textContent, 'P1 (Main)');
+  assert.equal(body.rows[0].cells[3].textContent, '170.00');
+  assert.equal(body.rows[0].cells[6].textContent, '2.00');
+  assert.equal(body.rows[0].cells[7].textContent, '85.00');
+  assert.equal(body.rows[1].cells[1].textContent, 'Unassigned');
+  assert.equal(body.rows[1].cells[7].textContent, '\u2014',
+    'zero hours has no realized rate, not a zero one');
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-table tfoot td')].map((td) => td.textContent),
+    ['', '', 'EUR 220.00', 'EUR 90.00', 'EUR 130.00', '2.00', '\u2014'],
+    'the footer totals stay in one currency per fragment',
+  );
+  assert.equal(document.getElementById('report-total').textContent, 'EUR 220.00');
+  // A money report has no total_hours: the announcement must not claim hours.
+  assert.match(document.getElementById('live-region').textContent,
+    /Project profitability: 2 rows\.$/);
+  dom.window.close();
+});
+
+test('#638: budgets owns no date range and renders lifetime burn', async () => {
+  const { dom, document, rp } = setup();
+  const requested = [];
+  rp.api.get = async (path) => {
+    requested.push(path);
+    return {
+      rows: [{
+        customer: 'TatuTime', project: 'P1', currency: 'EUR',
+        budget_hours: 100, burn_hours: 120.5, hours_pct: 121,
+        budget_amount_minor: 600000, burn_amount_minor: 723000, amount_pct: 121,
+        over: true,
+      }],
+    };
+  };
+  rp.state.isAdmin = true;
+  rp.initReports();
+  rp.selectReport('budgets');
+
+  // The shared From/To controls hide for a noRange report...
+  const fromField = document.getElementById('report-from').closest('.filter-field');
+  const toField = document.getElementById('report-to').closest('.filter-field');
+  assert.equal(fromField.hidden, true, 'From is hidden for a lifetime report');
+  assert.equal(toField.hidden, true, 'To is hidden for a lifetime report');
+  // ...and the form still runs without bounds.
+  await rp.runReport();
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 1, {
+    message: 'the budget row to render',
+  });
+  assert.deepEqual(requested, ['/reports/budgets'], 'no bounds reach the budgets call');
+  const cells = [...document.querySelector('#report-table tbody tr').cells]
+    .map((cell) => cell.textContent);
+  assert.deepEqual(cells, ['TatuTime', 'P1', 'EUR', '100.00', '120.50', '121%',
+    '6000.00', '7230.00', '121%', 'Yes']);
+  assert.match(document.getElementById('report-total').textContent, /EUR 7230\.00 burned/);
+
+  // Coming back to a ranged report restores the bounds.
+  rp.selectReport('time-by-month');
+  assert.equal(fromField.hidden, false, 'From returns with the monthly report');
+  assert.equal(toField.hidden, false);
+  dom.window.close();
+});
+
+test('#638: profitability and the invoice report render their own tables', async () => {
+  const { dom, document, rp } = setup();
+  const requested = [];
+  rp.api.get = async (path) => {
+    requested.push(path);
+    if (path.startsWith('/reports/profitability')) {
+      return {
+        rows: [{
+          customer_id: 'c1', label: 'TatuTime', currency: 'EUR',
+          revenue_minor: 17000, cost_minor: 9000, margin_minor: 8000,
+        }],
+      };
+    }
+    return {
+      rows: [{
+        customer_id: 'c1', label: 'TatuTime', currency: 'EUR',
+        revenue_minor: 17000, invoices: 2, paid_minor: 10000, balance_minor: 7000,
+      }],
+      draft: 0, issued: 2, paid: 1, overdue: 1,
+      revenue_by_currency: { EUR: 17000 }, partly_paid: 1, written_off: 0,
+    };
+  };
+  rp.state.isAdmin = true;
+  rp.initReports();
+  document.getElementById('report-from').value = '2026-10-01';
+  document.getElementById('report-to').value = '2026-11-30';
+
+  rp.selectReport('profitability');
+  await rp.runReport();
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 1, {
+    message: 'the profitability row to render',
+  });
+  assert.deepEqual(
+    [...document.querySelectorAll('#report-table-head th')].map((th) => th.textContent),
+    ['Customer', 'Currency', 'Revenue', 'Cost', 'Margin'],
+  );
+  assert.deepEqual(
+    [...document.querySelector('#report-table tbody tr').cells].map((c) => c.textContent),
+    ['TatuTime', 'EUR', '170.00', '90.00', '80.00'],
+  );
+
+  rp.selectReport('invoices');
+  await rp.runReport();
+  await waitFor(() => requested.some((p) => p.startsWith('/invoices/report?')), {
+    message: 'the invoice report to load',
+  });
+  assert.equal(document.getElementById('report-chart-section').hidden, true);
+  assert.deepEqual(
+    [...document.querySelector('#report-table tbody tr').cells].map((c) => c.textContent),
+    ['TatuTime', 'EUR', '170.00', '2', '100.00', '70.00'],
+  );
+  assert.match(document.getElementById('report-total').textContent,
+    /EUR 170\.00 \u00b7 2 issued \u00b7 1 paid \u00b7 0 draft \u00b7 1 overdue/);
   dom.window.close();
 });
