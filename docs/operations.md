@@ -45,10 +45,17 @@ time is interpreted in. **Back up now** writes an archive immediately.
 A backup is a plain, **unencrypted ZIP** of everything below the data directory
 (`TATU_DATA_DIR`). Files sit at the archive root — there is no `Data/` prefix
 — so restoring means stopping the server and extracting the ZIP into the data
-directory. Archives are written to a `Backup` folder next to the data directory
+directory. Since v0.2.76 the first ZIP entry is a `manifest.json` recording the
+crate version and a sha256 for every archived file (#614); the store never
+reads it back as a document, so extracting the whole ZIP (manifest included)
+is still a valid restore. Check an archive without extracting it with
+`tatu-time --verify FILE` (see [Operator CLI](#operator-cli)). Archives are
+written to a `Backup` folder next to the data directory
 (`/Backup` in the image) and named
 `<datetime>_tatutime-backup_<company>.zip`, using the company name from
-Settings → Company. `TATU_BACKUP_DIR` overrides the location.
+Settings → Company. `TATU_BACKUP_DIR` overrides the location. A later backup
+leaves a restored root `manifest.json` out of the archive — the name is
+reserved for the manifest entry itself (#614).
 
 Because the archive contains `secrets.bin` and (unless you use an external key)
 `vault.key`, treat it exactly like the data directory: protect it, and keep a
@@ -62,6 +69,7 @@ The image ships an operator CLI on the same binary:
 ```sh
 tatu-time --backup FILE    # archive the data dir to FILE (tar.gz + manifest)
 tatu-time --restore FILE   # unpack a backup into the data dir (--force to overwrite)
+tatu-time --verify FILE    # check a backup archive (ZIP or tar.gz) against its manifest
 tatu-time --health         # probe the local server's /healthz
 tatu-time --version        # print the version
 ```
@@ -71,6 +79,15 @@ and a sha256 for every file. A restore verifies the checksums before writing. It
 refuses a non-empty data directory unless `--force` is given, and it warns when
 the archive carries a vault store while no key is configured.
 
+`--verify` checks an archive against that manifest **without** extracting it:
+it streams every entry, recomputes the sha256 digests (never trusting the
+declared ones), and fails on a mismatch, a missing or extra file, or a
+truncated archive. It accepts both the CLI `tar.gz` archives and the in-app
+Settings → Backup ZIPs, whose first entry is a `manifest.json` (#614). It
+exits non-zero with a message on failure, so it works in a health check.
+Archives written before v0.2.76 carry no manifest — verification fails on them
+with a clear message; they remain extractable by hand, they just cannot be
+proven.
 A restore is all-or-nothing (#613): every file is verified into a staging folder
 beside the data directory first, then the old tree is renamed aside, the staging
 folder is renamed into its place, and the old tree is removed. A crash or error

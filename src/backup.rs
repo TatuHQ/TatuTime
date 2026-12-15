@@ -9,7 +9,12 @@
 //! Backup (scheduled daily/weekly/monthly or manual): a plain ZIP of the same
 //! tree, written to a sibling `Backup/` folder with a timestamped,
 //! company-named file. Its files sit at the archive root, so restoring is
-//! "extract into the data directory" — no manifest and no encryption (yet).
+//! "extract into the data directory". Since #614 the first ZIP entry is a
+//! `manifest.json` (the same [`Manifest`] shape as the tar path) listing the
+//! size and sha256 of every archived file, so `--verify` can check an archive
+//! — ZIP or tar.gz — without extracting it. Archives written before #614
+//! carry no manifest and fail verification; they still extract by hand.
+//! Neither format is encrypted (yet).
 //!
 //! Refusals protect against data loss: a restore refuses while the live
 //! server holds its process-lifetime `.server.lock` (and the store's write
@@ -107,6 +112,30 @@ fn walk(root: &Path) -> Result<Vec<(String, PathBuf)>, BackupError> {
     Ok(out)
 }
 
+/// Drop a data-root `manifest.json` from a walk (#614 review): the backup
+/// format reserves that name for the archive's own first entry, so a data
+/// file of that exact name would collide (duplicate-name ZIP entries,
+/// ambiguous extraction). The only realistic source is an earlier backup
+/// extracted by hand — redundant metadata — so it is left out of the archive
+/// rather than archived under a colliding name, and the skip is logged loudly.
+/// Nested paths (`customers/manifest.json`) do not collide and stay.
+fn reserve_manifest_name(files: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
+    files
+        .into_iter()
+        .filter(|(rel, _)| {
+            if rel == "manifest.json" {
+                tracing::warn!(
+                    "data dir contains a root manifest.json; the name is reserved \
+                     for the backup manifest, so the file was left out of the archive"
+                );
+                false
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
 fn finalize_hex(h: &Sha256) -> String {
     h.clone()
         .finalize()
@@ -149,7 +178,9 @@ fn acquire_lock(root: &Path) -> Result<std::fs::File, BackupError> {
     Ok(f)
 }
 
-/// Create `out.tar.gz` from the data dir. Returns the manifest file count.
+/// Create `out.tar.gz` from the data dir. Returns the manifest file count. A
+/// data-root `manifest.json` is left out of the archive: the name is reserved
+/// for the manifest entry itself (#614 review).
 pub fn create(root: &Path, out: &Path) -> Result<usize, BackupError> {
     if !root.is_dir() {
         return Err(BackupError::Io(format!(
@@ -162,7 +193,7 @@ pub fn create(root: &Path, out: &Path) -> Result<usize, BackupError> {
     let _lock = acquire_lock(root)?;
     // Two streaming passes (hash, then copy): the archive is never held in
     // memory (review D5) — the lock guarantees nothing changes in between.
-    let files = walk(root)?;
+    let files = reserve_manifest_name(walk(root)?);
     let mut entries = Vec::new();
     for (rel, abs) in &files {
         let (size, digest) = hash_file(abs)?;
@@ -783,12 +814,18 @@ fn walk_for_zip(root: &Path, skip: &[PathBuf]) -> Result<Vec<(String, PathBuf)>,
     Ok(out)
 }
 
-/// Create a ZIP of the data directory at `out`. Returns the number of files
-/// written. The archive holds the files at its root (no `Data/` prefix), so
-/// extracting it into the data directory restores an installation.
+/// Create a ZIP of the data directory at `out`. Returns the number of data
+/// files written (the `manifest.json` entry is not counted). The archive holds
+/// the files at its root (no `Data/` prefix), so extracting it into the data
+/// directory restores an installation.
 ///
 /// The store's write lock is held for the duration, exactly like the CLI
-/// snapshot, so the archive is point-in-time consistent.
+/// snapshot, so the archive is point-in-time consistent. Two passes run under
+/// that one lock (#614): every data file is hashed first, then the manifest
+/// and the bodies are written — the first ZIP entry is always `manifest.json`,
+/// so the archive carries its own sha256 proof and `--verify` can check it. A
+/// data-root `manifest.json` is left out of the archive: the name is reserved
+/// for that entry (#614 review).
 pub fn create_zip(root: &Path, out: &Path) -> Result<usize, BackupError> {
     if !root.is_dir() {
         return Err(BackupError::Io(format!(
@@ -809,11 +846,45 @@ pub fn create_zip(root: &Path, out: &Path) -> Result<usize, BackupError> {
     if parent.starts_with(root) && parent != root {
         skip.push(parent.to_path_buf());
     }
-    let files = walk_for_zip(root, &skip)?;
+    // The root `manifest.json` name is reserved for the archive's own first
+    // entry (#614 review): a data file of that name is left out, loudly.
+    let files = reserve_manifest_name(walk_for_zip(root, &skip)?);
+
+    // Pass 1: hash every data file (streaming, like the tar path) so the
+    // manifest always describes the bytes that go into the archive. The lock
+    // guarantees nothing changes between the two passes.
+    let mut manifest_files = Vec::with_capacity(files.len());
+    for (rel, abs) in &files {
+        let (size, digest) = hash_file(abs)?;
+        manifest_files.push(FileEntry {
+            path: rel.clone(),
+            size,
+            sha256: digest,
+        });
+    }
+    let manifest = Manifest {
+        app: "tatu-time".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        created_at: jiff::Timestamp::now().to_string(),
+        files: manifest_files,
+    };
+    let manifest_json =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| BackupError::Io(e.to_string()))?;
 
     let result = (|| -> Result<(), BackupError> {
         let file = std::fs::File::create(&tmp)?;
         let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(file));
+        // Pass 2: the manifest is the FIRST entry (#614), so a verifier can
+        // anchor on it; the store never reads it back as a document.
+        let manifest_options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .unix_permissions(0o644);
+        writer
+            .start_file("manifest.json", manifest_options)
+            .map_err(|e| BackupError::Io(format!("zip entry manifest.json: {e}")))?;
+        writer
+            .write_all(&manifest_json)
+            .map_err(|e| BackupError::Io(format!("zip body manifest.json: {e}")))?;
         for (rel, abs) in &files {
             let mut source = std::fs::File::open(abs)?;
             // Keep key material and the vault store private after extraction;
@@ -846,6 +917,248 @@ pub fn create_zip(root: &Path, out: &Path) -> Result<usize, BackupError> {
     }
     std::fs::rename(&tmp, out)?;
     Ok(files.len())
+}
+
+// ------------------------------------------------------------ verification --
+//
+// #614: an archive an admin can produce without shelling in must be checkable
+// the same way. Both formats carry a `manifest.json` as the FIRST entry; the
+// verifier recomputes every sha256 from the archive bytes and never trusts the
+// declared values. Strict by design: every entry must be listed exactly once,
+// missing or extra files fail, and a truncated archive fails (the ZIP central
+// directory is gone, or a body read hits its end early).
+
+/// Verify a backup archive against its sha256 manifest, without extracting
+/// anything. Dispatches on the file name (`.zip` vs `.tar.gz`/`.tgz`), falling
+/// back to the magic bytes for unknown names. Returns the number of data files
+/// verified.
+///
+/// Archives written before #614 carry no manifest and fail with a clear
+/// message — they remain extractable by hand, they just cannot be proven.
+pub fn verify(path: &Path) -> Result<u64, BackupError> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.ends_with(".zip") {
+        return verify_zip(path);
+    }
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        return verify_tar_gz(path);
+    }
+    // Unknown extension: sniff the magic bytes (ZIP `PK\x03\x04`, gzip
+    // `\x1f\x8b`) so a renamed archive still verifies.
+    let mut head = [0u8; 4];
+    let mut file = std::fs::File::open(path)?;
+    let mut filled = 0usize;
+    while filled < head.len() {
+        let n = file.read(&mut head[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    match head {
+        [b'P', b'K', 3, 4] => verify_zip(path),
+        [0x1f, 0x8b, ..] => verify_tar_gz(path),
+        _ => Err(BackupError::Io(format!(
+            "{}: unrecognized archive format (expected .zip or .tar.gz)",
+            path.display()
+        ))),
+    }
+}
+
+/// The manifest's file list by path, refusing a manifest that lists one path
+/// twice (a duplicate would make "listed exactly once" ambiguous).
+fn index_manifest(
+    manifest: &Manifest,
+) -> Result<std::collections::BTreeMap<&str, &FileEntry>, BackupError> {
+    let mut map = std::collections::BTreeMap::new();
+    for entry in &manifest.files {
+        if map.insert(entry.path.as_str(), entry).is_some() {
+            return Err(BackupError::Corrupt(format!(
+                "manifest lists {} twice",
+                entry.path
+            )));
+        }
+    }
+    Ok(map)
+}
+
+fn check_entry(rel: &str, entry: &FileEntry, total: u64, digest: &str) -> Result<(), BackupError> {
+    if total != entry.size {
+        return Err(BackupError::Corrupt(format!(
+            "{rel}: {} bytes in archive, manifest says {}",
+            total, entry.size
+        )));
+    }
+    if digest != entry.sha256 {
+        return Err(BackupError::Corrupt(format!(
+            "{rel}: sha256 mismatch (archive is damaged or tampered with)"
+        )));
+    }
+    Ok(())
+}
+
+/// Stream a reader through a hasher, bounded memory (64 KiB buffer).
+fn stream_hash<R: Read>(reader: &mut R, h: &mut Sha256) -> Result<u64, std::io::Error> {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        h.update(&buf[..n]);
+        total += n as u64;
+    }
+}
+
+/// Verification reads a closed archive: an I/O failure there means the file
+/// is truncated or damaged — corruption — so report it as such rather than as
+/// an environment error (#614 review).
+fn as_corrupt(error: BackupError) -> BackupError {
+    match error {
+        BackupError::Io(message) => {
+            BackupError::Corrupt(format!("archive could not be read: {message}"))
+        }
+        other => other,
+    }
+}
+
+/// Verify a `.tar.gz` CLI archive: the manifest must be the first entry, then
+/// every body is streamed and hashed against it. Nothing is written.
+pub fn verify_tar_gz(path: &Path) -> Result<u64, BackupError> {
+    let src = std::fs::File::open(path)?;
+    let mut gz = GzDecoder::new(src);
+    let manifest = match tar_read(&mut gz).map_err(as_corrupt)? {
+        Some((name, bytes)) if sanitize(&name)? == "manifest.json" => {
+            serde_json::from_slice::<Manifest>(&bytes)
+                .map_err(|e| BackupError::Corrupt(format!("manifest.json: {e}")))?
+        }
+        Some(_) => {
+            return Err(BackupError::Corrupt(
+                "manifest.json must be the first entry".into(),
+            ));
+        }
+        None => return Err(BackupError::Corrupt("empty archive".into())),
+    };
+    let mut expected = index_manifest(&manifest)?;
+    let mut verified = 0u64;
+    while let Some((name, mut body)) = tar_read_stream(&mut gz).map_err(as_corrupt)? {
+        let rel = sanitize(&name)?;
+        if rel == "manifest.json" {
+            // The name is reserved for the first entry (#614 review); a second
+            // body entry of the same name is a corrupt or repacked archive.
+            return Err(BackupError::Corrupt(
+                "duplicate manifest.json entry in archive".into(),
+            ));
+        }
+        let entry = expected
+            .remove(rel.as_str())
+            .ok_or_else(|| BackupError::Corrupt(format!("{rel}: not in manifest")))?;
+        let mut h = Sha256::new();
+        let total = std::io::copy(&mut TeeReader(&mut h, &mut body), &mut std::io::sink())
+            .map_err(|e| BackupError::Corrupt(format!("{rel}: {e}")))?;
+        check_entry(&rel, entry, total, &finalize_hex(&h))?;
+        verified += 1;
+    }
+    if let Some((missing, _)) = expected.iter().next() {
+        return Err(BackupError::Corrupt(format!(
+            "{missing} is missing from the archive"
+        )));
+    }
+    Ok(verified)
+}
+
+fn zip_entry<'a>(
+    archive: &'a mut zip::ZipArchive<std::fs::File>,
+    index: usize,
+) -> Result<zip::read::ZipFile<'a, std::fs::File>, BackupError> {
+    archive
+        .by_index(index)
+        .map_err(|e| BackupError::Corrupt(format!("zip entry {index}: {e}")))
+}
+
+/// Verify a `.zip` in-app archive: `manifest.json` must be the FIRST entry
+/// (#614), then every entry is streamed and hashed against it — the ZIP's own
+/// CRC guards the compressed stream, the manifest guards the content. Directory
+/// entries carry no bytes and are skipped; anything else unlisted fails.
+/// Nothing is written.
+pub fn verify_zip(path: &Path) -> Result<u64, BackupError> {
+    let file = std::fs::File::open(path).map_err(|e| BackupError::Io(e.to_string()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| BackupError::Corrupt(format!("{}: {e}", path.display())))?;
+    if archive.is_empty() {
+        return Err(BackupError::Corrupt(
+            "archive carries no manifest.json (written before #614?)".into(),
+        ));
+    }
+    // Duplicate central-directory names would make entry iteration ambiguous
+    // (the reader counts unique names); refuse rather than verify a subset
+    // (#614 review).
+    if archive.has_duplicate_names() {
+        return Err(BackupError::Corrupt(
+            "duplicate file names in central directory".into(),
+        ));
+    }
+    // Scoped: the entry reader borrows the archive (and runs Drop code), so
+    // it must be gone before the body loop borrows the archive again.
+    let manifest = {
+        let mut first = zip_entry(&mut archive, 0)?;
+        let first_name = first
+            .name()
+            .map_err(|e| BackupError::Corrupt(format!("manifest entry name: {e}")))?;
+        if first_name != "manifest.json" {
+            return Err(BackupError::Corrupt(
+                "manifest.json must be the first entry".into(),
+            ));
+        }
+        if first.size() > MAX_ENTRY_BYTES as u64 {
+            return Err(BackupError::Corrupt(
+                "manifest.json declares more bytes than the entry cap".into(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        first
+            .read_to_end(&mut bytes)
+            .map_err(|e| BackupError::Corrupt(format!("manifest.json: {e}")))?;
+        serde_json::from_slice::<Manifest>(&bytes)
+            .map_err(|e| BackupError::Corrupt(format!("manifest.json: {e}")))?
+    };
+    let mut expected = index_manifest(&manifest)?;
+    let mut verified = 0u64;
+    for index in 1..archive.len() {
+        let mut entry = zip_entry(&mut archive, index)?;
+        if entry.is_dir() {
+            continue; // directory entries carry no bytes
+        }
+        let name = entry
+            .name()
+            .map_err(|e| BackupError::Corrupt(format!("zip entry {index} name: {e}")))?;
+        let rel = sanitize(&name)?;
+        if rel == "manifest.json" {
+            // The name is reserved for the first entry (#614 review); a second
+            // body entry of the same name is a corrupt or repacked archive.
+            return Err(BackupError::Corrupt(
+                "duplicate manifest.json entry in archive".into(),
+            ));
+        }
+        let listed = expected
+            .remove(rel.as_str())
+            .ok_or_else(|| BackupError::Corrupt(format!("{rel}: not in manifest")))?;
+        let mut h = Sha256::new();
+        let total = stream_hash(&mut entry, &mut h)
+            .map_err(|e| BackupError::Corrupt(format!("{rel}: {e}")))?;
+        check_entry(&rel, listed, total, &finalize_hex(&h))?;
+        verified += 1;
+    }
+    if let Some((missing, _)) = expected.iter().next() {
+        return Err(BackupError::Corrupt(format!(
+            "{missing} is missing from the archive"
+        )));
+    }
+    Ok(verified)
 }
 
 /// A backup that was just written.
@@ -1759,10 +2072,12 @@ mod tests {
             vec![
                 "config.json".to_string(),
                 "invoices/INV-1.json".to_string(),
+                "manifest.json".to_string(),
                 "secrets.bin".to_string(),
                 "users.json".to_string(),
             ],
-            "tmp/lock files are excluded and files stay at the archive root"
+            "the #614 manifest joins the archive; tmp/lock files stay excluded \
+             and data files stay at the archive root"
         );
         let mut body = String::new();
         zip.by_name("users.json")
@@ -1774,6 +2089,445 @@ mod tests {
         let listed = list_backups_in(&destination).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].file_name, created.file_name);
+    }
+
+    /// Hex sha256 of a byte slice, for comparing against manifest entries.
+    fn hex_sha256(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Read a ZIP's entries into memory as (name, body) pairs — only for
+    /// small test archives.
+    fn read_zip_entries(archive: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        let mut out = Vec::new();
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            let name = entry.name().unwrap().to_string();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            out.push((name, bytes));
+        }
+        out
+    }
+
+    fn write_zip_entries(path: &Path, entries: &[(String, Vec<u8>)]) {
+        let mut out = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, body) in entries {
+            out.start_file(name.clone(), options).unwrap();
+            out.write_all(body).unwrap();
+        }
+        out.finish().unwrap();
+    }
+
+    /// #614: the manifest is the first ZIP entry and describes exactly the
+    /// archived bytes — path, size and sha256 of every data file.
+    #[test]
+    fn zip_manifest_is_the_first_entry_and_matches_every_data_file() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("backup.zip");
+        let n = create_zip(src.path(), &archive).unwrap();
+        assert_eq!(n, 4, "the manifest entry is not a data file");
+
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+        let mut first = zip.by_index(0).unwrap();
+        assert_eq!(first.name().unwrap(), "manifest.json");
+        let mut bytes = Vec::new();
+        first.read_to_end(&mut bytes).unwrap();
+        let manifest: Manifest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(manifest.app, "tatu-time");
+        assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
+        let mut paths: Vec<&str> = manifest.files.iter().map(|f| f.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "config.json",
+                "invoices/INV-1.json",
+                "secrets.bin",
+                "users.json"
+            ],
+            "the manifest lists exactly the archived data files"
+        );
+        for entry in &manifest.files {
+            let original = std::fs::read(src.path().join(&entry.path)).unwrap();
+            assert_eq!(entry.size, original.len() as u64, "{} size", entry.path);
+            assert_eq!(entry.sha256, hex_sha256(&original), "{} sha256", entry.path);
+        }
+        // The archive agrees with its own manifest.
+        assert_eq!(verify_zip(&archive).unwrap(), 4);
+        assert_eq!(verify(&archive).unwrap(), 4, "extension dispatch");
+    }
+
+    /// #614: a body swapped after the manifest was written fails verification
+    /// (the manifest still describes the original bytes).
+    #[test]
+    fn verify_zip_rejects_tampered_content() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("backup.zip");
+        create_zip(src.path(), &archive).unwrap();
+
+        let mut entries = read_zip_entries(&archive);
+        let users = entries
+            .iter_mut()
+            .find(|(name, _)| name == "users.json")
+            .unwrap();
+        users.1 = b"[{\"id\":\"b\"}]".to_vec();
+        let tampered = hold.path().join("tampered.zip");
+        write_zip_entries(&tampered, &entries);
+        assert!(matches!(
+            verify_zip(&tampered),
+            Err(BackupError::Corrupt(_))
+        ));
+    }
+
+    /// #614: truncation, a missing manifest (pre-#614 archives), a
+    /// tampered manifest, and entries missing from or extra to the manifest
+    /// all fail verification with `Corrupt`.
+    #[test]
+    fn verify_zip_rejects_truncated_manifestless_and_inconsistent_archives() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("backup.zip");
+        create_zip(src.path(), &archive).unwrap();
+        let entries = read_zip_entries(&archive);
+
+        // Truncated: the central directory is gone, the ZIP cannot even open.
+        let truncated = hold.path().join("truncated.zip");
+        let bytes = std::fs::read(&archive).unwrap();
+        std::fs::write(&truncated, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(verify_zip(&truncated).is_err(), "truncated archive");
+
+        // A pre-#614 ZIP: data files but no manifest at all.
+        let plain = hold.path().join("plain.zip");
+        write_zip_entries(
+            &plain,
+            &[("users.json".to_string(), b"[{\"id\":\"a\"}]".to_vec())],
+        );
+        assert!(matches!(verify_zip(&plain), Err(BackupError::Corrupt(_))));
+
+        // A manifest that describes different bytes than the archive holds.
+        let mut lying = entries.clone();
+        let manifest = lying
+            .iter_mut()
+            .find(|(name, _)| name == "manifest.json")
+            .unwrap();
+        let mut parsed: Manifest = serde_json::from_slice(&manifest.1).unwrap();
+        parsed.files[0].sha256 = "0".repeat(64);
+        manifest.1 = serde_json::to_vec(&parsed).unwrap();
+        let bogus = hold.path().join("bogus-manifest.zip");
+        write_zip_entries(&bogus, &lying);
+        assert!(matches!(verify_zip(&bogus), Err(BackupError::Corrupt(_))));
+
+        // A listed file missing from the archive.
+        let dropped: Vec<(String, Vec<u8>)> = entries
+            .iter()
+            .filter(|(name, _)| name != "users.json")
+            .cloned()
+            .collect();
+        let missing = hold.path().join("missing.zip");
+        write_zip_entries(&missing, &dropped);
+        assert!(matches!(verify_zip(&missing), Err(BackupError::Corrupt(_))));
+
+        // An entry the manifest does not list.
+        let mut extra = entries.clone();
+        extra.push(("extra.json".to_string(), b"{}".to_vec()));
+        let surplus = hold.path().join("extra.zip");
+        write_zip_entries(&surplus, &extra);
+        assert!(matches!(verify_zip(&surplus), Err(BackupError::Corrupt(_))));
+    }
+
+    /// #614: `verify` also checks CLI tar.gz archives (same manifest shape,
+    /// same strictness) and refuses unrecognized formats.
+    #[test]
+    fn verify_dispatches_tar_gz_and_rejects_unknown_formats() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("out.tar.gz");
+        create(src.path(), &archive).unwrap();
+        assert_eq!(verify(&archive).unwrap(), 4);
+        assert_eq!(verify_tar_gz(&archive).unwrap(), 4);
+
+        // Repack the tar with a flipped body byte (99 -> 98): the manifest
+        // still describes the original, so verification must catch it.
+        let bytes = std::fs::read(&archive).unwrap();
+        let mut plain = Vec::new();
+        GzDecoder::new(bytes.as_slice())
+            .read_to_end(&mut plain)
+            .unwrap();
+        let pos = plain
+            .windows(b"\"total\":99".len())
+            .position(|w| w == b"\"total\":99")
+            .unwrap();
+        plain[pos + 9] = b'8';
+        let mut enc = std::io::Cursor::new(Vec::new());
+        {
+            let mut g = GzEncoder::new(&mut enc, Compression::default());
+            g.write_all(&plain).unwrap();
+        }
+        let tampered = hold.path().join("tampered.tar.gz");
+        std::fs::write(&tampered, enc.into_inner()).unwrap();
+        assert!(matches!(verify(&tampered), Err(BackupError::Corrupt(_))));
+
+        // A file that is neither ZIP nor gzip is refused by name and magic.
+        let junk = hold.path().join("notes.txt");
+        std::fs::write(&junk, b"not an archive").unwrap();
+        assert!(verify(&junk).is_err());
+    }
+
+    /// #614: extracting a ZIP into a data directory leaves the root
+    /// `manifest.json` behind; the store must not read it as a document and
+    /// every real document still reads.
+    #[test]
+    fn store_reads_a_data_dir_with_a_restored_zip_manifest() {
+        use crate::store::Store;
+        use uuid::Uuid;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::open(&root).unwrap();
+        let customer = crate::domain::Customer {
+            id: Uuid::new_v4(),
+            name: "Acme".into(),
+            currency: crate::domain::Currency("EUR".into()),
+            default_rate_minor: 6000,
+            active: true,
+            email: String::new(),
+            payment_terms: None,
+            invoice_notes: String::new(),
+            invoice_subject: String::new(),
+            invoice_prefix: Default::default(),
+            address: None,
+            contacts: vec![],
+            tax_hundredths: 0,
+            discount_hundredths: 0,
+            payment_details: None,
+            legal_id: String::new(),
+        };
+        store.put_customer(&customer).unwrap();
+        drop(store);
+
+        let hold = tempfile::tempdir().unwrap();
+        let archive = hold.path().join("backup.zip");
+        create_zip(&root, &archive).unwrap();
+        // The store also lays down its dot-file side indexes; the count is not
+        // the point — the customer document and the manifest are.
+        assert!(verify_zip(&archive).unwrap() >= 1);
+
+        // Restore by hand: extract EVERY entry — including the root
+        // manifest.json — into the data directory.
+        let restored = dir.path().join("restored");
+        std::fs::create_dir_all(&restored).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+        for index in 0..zip.len() {
+            let mut entry = zip.by_index(index).unwrap();
+            let rel = entry.name().unwrap().to_string();
+            let dest = restored.join(&rel);
+            std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            let mut out = std::fs::File::create(&dest).unwrap();
+            std::io::copy(&mut entry, &mut out).unwrap();
+        }
+        assert!(restored.join("manifest.json").is_file());
+
+        let store = Store::open(&restored).unwrap();
+        let customers = store.list_customers().unwrap();
+        assert_eq!(customers.len(), 1, "the customer document survives");
+        assert_eq!(customers[0].id, customer.id);
+        assert!(
+            restored.join("manifest.json").is_file(),
+            "the store leaves the unknown root file alone"
+        );
+    }
+
+    /// #614 review: a data file literally named `manifest.json` collides with
+    /// the archive's reserved first entry. Both creators leave it out (loudly
+    /// logged) instead of emitting a duplicate-name archive, the file stays on
+    /// disk untouched, and the archive still verifies.
+    #[test]
+    fn a_root_manifest_json_data_file_is_left_out_of_both_archives() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        std::fs::write(src.path().join("manifest.json"), b"operator file").unwrap();
+
+        let archive = hold.path().join("out.zip");
+        let n = create_zip(src.path(), &archive).unwrap();
+        assert_eq!(n, 4, "the reserved name is not a data file");
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+        let manifest_entries = (0..zip.len())
+            .filter(|index| {
+                let entry = zip.by_index(*index).unwrap();
+                &*entry.name().unwrap() == "manifest.json"
+            })
+            .count();
+        assert_eq!(
+            manifest_entries, 1,
+            "exactly one manifest.json: the archive's own"
+        );
+        assert_eq!(verify_zip(&archive).unwrap(), 4);
+
+        let tar = hold.path().join("out.tar.gz");
+        assert_eq!(create(src.path(), &tar).unwrap(), 4);
+        assert_eq!(verify_tar_gz(&tar).unwrap(), 4);
+
+        // The operator's file is untouched on disk.
+        assert_eq!(
+            std::fs::read(src.path().join("manifest.json")).unwrap(),
+            b"operator file"
+        );
+    }
+
+    /// #614 review: a tar archive carrying a SECOND body entry named
+    /// `manifest.json` (duplicate names, ambiguous extraction) is refused,
+    /// and a truncated tar reports `Corrupt`, not `Io`.
+    #[test]
+    fn verify_rejects_duplicate_tar_manifest_entries_and_truncation() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("backup.zip");
+        create_zip(src.path(), &archive).unwrap();
+
+        // tar: the manifest, then a body entry reusing the reserved name.
+        let manifest_bytes = {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+            let mut first = zip.by_index(0).unwrap();
+            let mut bytes = Vec::new();
+            first.read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        let tar = hold.path().join("doubled.tar.gz");
+        let file = std::fs::File::create(&tar).unwrap();
+        let mut gz = GzEncoder::new(file, Compression::default());
+        tar_write(&mut gz, "manifest.json", &manifest_bytes).unwrap();
+        tar_write(&mut gz, "manifest.json", b"{}").unwrap();
+        tar_finish(&mut gz).unwrap();
+        gz.finish().unwrap();
+        assert!(matches!(verify_tar_gz(&tar), Err(BackupError::Corrupt(_))));
+
+        // A tar truncated inside the manifest: Corrupt, not Io (#614 review).
+        let clean = hold.path().join("clean.tar.gz");
+        create(src.path(), &clean).unwrap();
+        let bytes = std::fs::read(&clean).unwrap();
+        let truncated = hold.path().join("truncated.tar.gz");
+        std::fs::write(&truncated, &bytes[..200.min(bytes.len())]).unwrap();
+        assert!(matches!(
+            verify_tar_gz(&truncated),
+            Err(BackupError::Corrupt(_))
+        ));
+    }
+
+    /// #614 review: a hand-built ZIP with two entries named `manifest.json`
+    /// is refused. `ZipWriter` itself refuses to produce one (it keys entries
+    /// by name), so only a hand-built or repacked archive can carry a
+    /// duplicate — and `verify_zip` must not trust the first entry and carry
+    /// on. The manifest here is valid and the one data file verifies, so the
+    /// refusal can only come from the duplicate name itself.
+    #[test]
+    fn verify_rejects_a_handcrafted_duplicate_manifest_zip() {
+        /// CRC-32 (IEEE), the polynomial ZIP uses.
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in bytes {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xEDB8_8320_u32.wrapping_mul(crc & 1));
+                }
+            }
+            !crc
+        }
+        let users = b"[]".to_vec();
+        let manifest_body = format!(
+            "{{\"app\":\"tatu-time\",\"version\":\"0\",\"created_at\":\"0\",\
+             \"files\":[{{\"path\":\"users.json\",\"size\":{},\"sha256\":\"{}\"}}]}}",
+            users.len(),
+            hex_sha256(&users)
+        )
+        .into_bytes();
+        let entries: Vec<(&str, Vec<u8>)> = vec![
+            ("manifest.json", manifest_body),
+            ("users.json", users),
+            // The duplicate of the reserved name — the thing under test.
+            ("manifest.json", b"{}".to_vec()),
+        ];
+
+        // Stored (uncompressed) entries laid out by hand: local headers +
+        // bodies, then the central directory, then the EOCD.
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, body) in &entries {
+            let crc = crc32(body);
+            let offset = out.len() as u32;
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes()); // local header
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // stored
+            out.extend_from_slice(&0u16.to_le_bytes()); // mtime
+            out.extend_from_slice(&0x0021u16.to_le_bytes()); // mdate (1980-01-01)
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(body);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes()); // central header
+            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            central.extend_from_slice(&0u16.to_le_bytes()); // flags
+            central.extend_from_slice(&0u16.to_le_bytes()); // method
+            central.extend_from_slice(&0u16.to_le_bytes()); // mtime
+            central.extend_from_slice(&0x0021u16.to_le_bytes()); // mdate
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+            central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes()); // EOCD
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+        let hold = tempfile::tempdir().unwrap();
+        let doubled = hold.path().join("handcrafted.zip");
+        std::fs::write(&doubled, &out).unwrap();
+        // Sanity: the archive really does open and parse as a ZIP — the
+        // reader sees the duplicate and counts unique names …
+        let zip = zip::ZipArchive::new(std::fs::File::open(&doubled).unwrap()).unwrap();
+        assert!(zip.has_duplicate_names());
+        assert_eq!(zip.len(), 2);
+        // … and verification refuses it because of the duplicate name.
+        let error = verify_zip(&doubled).expect_err("duplicate manifest.json entry");
+        assert!(
+            matches!(error, BackupError::Corrupt(ref message) if message.contains("duplicate")),
+            "unexpected error: {error}"
+        );
     }
 
     #[test]

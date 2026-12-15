@@ -110,7 +110,7 @@ uses, grouping money per currency. Its aggregation is
 
 | Path | Contents |
 | --- | --- |
-| `src/main.rs` | Process entry point, operator CLI (`--backup`, `--restore`, `--health`, `--version`) and shutdown handling |
+| `src/main.rs` | Process entry point, operator CLI (`--backup`, `--restore`, `--verify`, `--health`, `--version`) and shutdown handling |
 | `src/lib.rs` | Library surface, router construction, `API_ROUTES` and `SPA_ROUTES` |
 | `src/api/` | HTTP handlers, validation, pagination and the admin surface |
 | `src/domain/` | Entities and pure rules: entries, invoices, expenses, customers, claims, catalog |
