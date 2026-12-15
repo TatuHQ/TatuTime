@@ -1145,11 +1145,11 @@ function detailActions(inv) {
   const edit = () => rowAction('', 'Edit',
     () => api.get(`/invoices/${seg(inv.id)}`).then(edOpen, (e) => announce(e.message)),
     'Edit, or create a correction revision of, this invoice', 'edit');
-  const remove = () => rowAction('danger', 'Delete', () => removeInvoice(inv.id),
+  const remove = () => rowAction('btn-danger', 'Delete', () => removeInvoice(inv.id),
     'Delete this invoice, its archived PDF and any recorded payments', 'delete');
   const emailCopy = () => rowAction('', 'Email copy', () => emailInvoiceCopy(inv),
     'Send a PDF copy to the accountant (address from Settings)', 'copy');
-  const writeOff = () => rowAction('danger', 'Write off', () => writeOffInvoice(inv, balance),
+  const writeOff = () => rowAction('btn-danger', 'Write off', () => writeOffInvoice(inv, balance),
     'Forgive the remaining balance (final; excluded from outstanding)', 'ignored');
   if (superseded) {
     // History only: the active correction revision owns the live actions,
