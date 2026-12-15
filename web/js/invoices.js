@@ -180,8 +180,32 @@ export async function recordPayment(inv, balance) {
     return;
   }
   const reference = (await askPrompt('Payment reference (optional):')) || '';
+  // #639: the actual payment date, blank = today. The server stamps `now`
+  // when the field is absent, so only a real date rides in the payload —
+  // validated client-side first (YYYY-MM-DD, not in the future) so a typo
+  // never reaches the wire.
+  const today = new Date().toISOString().slice(0, 10);
+  const dateAnswer = await askPrompt('Payment date (YYYY-MM-DD, blank = today):', today);
+  if (dateAnswer === null) return; // dialog dismissed
+  const dateText = String(dateAnswer).trim();
+  let receivedAt = null;
+  if (dateText) {
+    const midnight = Date.parse(`${dateText}T00:00:00Z`);
+    const valid = /^\d{4}-\d{2}-\d{2}$/.test(dateText)
+      && !Number.isNaN(midnight)
+      // Round-trip: rejects overflow dates like 2026-02-30 that parse nowhere.
+      && new Date(midnight).toISOString().slice(0, 10) === dateText
+      && dateText <= today; // the server refuses future dates (UTC today)
+    if (!valid) {
+      announce('Enter a valid payment date as YYYY-MM-DD, not in the future.');
+      return;
+    }
+    receivedAt = dateText;
+  }
   try {
-    const paid = await api.post(`/invoices/${seg(inv.id)}/pay`, { reference, amount_minor: minor });
+    const body = { reference, amount_minor: minor };
+    if (receivedAt) body.received_at = receivedAt;
+    const paid = await api.post(`/invoices/${seg(inv.id)}/pay`, body);
     invalidateLockCache(); // full settlement releases the invoice's entry locks
     if (paid.status === 'paid') {
       announce('Invoice marked paid.');
