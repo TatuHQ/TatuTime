@@ -262,7 +262,7 @@ export async function issueInvoice(inv) {
     announce('Invoice issued.');
     await refreshInvoices();
     // Issuing is the moment the customer needs the document: open the same
-    // recipient dialog the Email action uses, pre-filled from the customer's
+    // recipient dialog `Send email` uses, pre-filled from the customer's
     // on-file addresses. Sending stays an explicit choice; closing it leaves
     // the invoice issued.
     await openSendEmailDialog(issued && issued.id ? issued : { ...inv, status: 'issued' });
@@ -281,9 +281,9 @@ export function emailOutcome(res, base) {
 
 // ------------------------------------------- invoice email recipients ---
 //
-// #139 follow-up: choosing who receives an invoice. Both delivery entry points
-// -- the detail panel's `Send email` and the register's Email row action --
-// open this dialog instead of posting immediately, so the admin sees which
+// #139 follow-up: choosing who receives an invoice. Delivery opens this dialog
+// instead of posting immediately -- the detail panel's `Send email` (#628: the
+// single delivery control) and the post-issue flow -- so the admin sees which
 // addresses are on file, can tick more than one and can add one that is not.
 //
 // The SMTP probe is advisory: when the transport is not configured the server
@@ -582,11 +582,6 @@ export async function confirmSendEmail() {
   // #349: the delivery updates the panel's history and watermark; re-render
   // behind the dialog instead of closing it under the admin.
   refreshInvoices().catch(() => { });
-}
-
-/// The register's Email row action: choose recipients before sending.
-export function emailInvoice(inv, opener = null) {
-  return openSendEmailDialog(inv, opener);
 }
 
 // The accountant's address lives in Settings → Company (`OrgProfile`), so the
