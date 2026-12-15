@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { loadAppSource } from './load-app.mjs';
+import { waitFor } from './wait-for.mjs';
 
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 const app = loadAppSource();
@@ -217,6 +218,88 @@ test('retainer and schedule registers render rows with mobile-card headings', as
     assert.ok(recRow, 'schedule row renders');
     assert.equal(recRow.querySelector('td[data-heading="Cadence"]').textContent, 'monthly');
     assert.equal(recRow.querySelector('td[data-heading="Retainer"]').textContent, 'EUR 250.00');
+    dom.window.close();
+});
+
+// #633: the catalog, retainer and schedule registers were the last three still
+// rendering text-link row actions; they now share the iconActionsCell + rowAction
+// button shape every other register uses. The presentation changed, the handlers,
+// accessible names and announcements did not.
+test('catalog, retainer and schedule rows use labelled icon actions (#633)', async () => {
+    const { dom, document, reg } = setup();
+    const puts = [];
+    reg.state.customers = [{ id: 'c1', name: 'TatuTime', currency: 'EUR', default_rate_minor: 6000, active: true, email: '' }];
+    reg.api.get = async (path) => {
+        if (path === '/admin/item-types') {
+            return {
+                item_types: [
+                    { id: 'i1', name: 'Consulting', kind: 'service', description: '', default_price_minor: 12500, currency: 'EUR', active: true },
+                ],
+            };
+        }
+        if (path === '/retainers') {
+            return {
+                retainers: [
+                    { id: 'r1', customer_id: 'c1', project_code: 'ACM', currency: 'EUR', balance_minor: 50000, status: 'open', last_activity: '2026-10-01T09:00:00Z' },
+                ],
+            };
+        }
+        if (path === '/retainers/r1') {
+            return { retainer: { customer_id: 'c1', project_code: 'ACM', currency: 'EUR', transactions: [] }, balance_minor: 50000 };
+        }
+        if (path === '/schedules') {
+            return {
+                schedules: [
+                    { id: 'sc1', customer_id: 'c1', cadence: 'monthly', mode: 'retainer', currency: 'EUR', retainer_amount_minor: 25000, last_period_end: '2026-09-30', active: true },
+                ],
+            };
+        }
+        return {};
+    };
+    reg.api.put = async (path, body) => { puts.push({ path, body }); return { active: false }; };
+    await reg.refreshCatalog();
+    await reg.refreshRetainers();
+    await reg.refreshSchedules();
+
+    const assertActions = (tableId, labels, dangerLabels) => {
+        const cell = document.querySelector(`#${tableId} tbody tr td[data-icon-actions="1"]`);
+        assert.ok(cell, `#${tableId} row has an icon-actions cell`);
+        const buttons = [...cell.querySelectorAll('button')];
+        assert.deepEqual(buttons.map((button) => button.getAttribute('aria-label')), labels,
+            `#${tableId} action labels`);
+        buttons.forEach((button, i) => {
+            assert.equal(button.getAttribute('aria-label'), labels[i], `${labels[i]} is its accessible name`);
+            assert.ok(button.classList.contains('btn-icon'), `${labels[i]} uses the icon-button shape`);
+            assert.ok(button.title, `${labels[i]} keeps a tooltip`);
+            assert.ok(button.querySelector('i[aria-hidden="true"]'), `${labels[i]} carries an icon`);
+            assert.equal([...button.childNodes].some((node) => node.nodeType === 3 && node.textContent.trim()), false,
+                `${labels[i]} has no visible text node`);
+            if (dangerLabels.includes(labels[i])) {
+                assert.ok(button.classList.contains('danger'), `${labels[i]} keeps the danger class`);
+            }
+        });
+        return buttons;
+    };
+
+    const catalogButtons = assertActions('item-table', ['Edit', 'Archive', 'Delete'], ['Delete']);
+    const retainerButtons = assertActions('ret-table', ['History', 'Add funds', 'Draw funds', 'Close'], ['Close']);
+    const scheduleButtons = assertActions('rec-table', ['Pause', 'Delete'], ['Delete']);
+
+    // The handlers still fire behind the new shape.
+    catalogButtons[0].click();
+    assert.equal(document.getElementById('item-id').value, 'i1', 'catalog Edit fills #item-id');
+
+    retainerButtons[0].click();
+    await waitFor(() => document.getElementById('ret-detail').hidden === false, {
+        message: 'the retainer History to open the ledger panel',
+    });
+
+    scheduleButtons[0].click();
+    await waitFor(() => puts.some((call) => call.path === '/schedules/sc1'), {
+        message: 'the schedule Pause to toggle via api.put',
+    });
+    assert.equal(puts.find((call) => call.path === '/schedules/sc1').body.active, false,
+        'Pause sends active:false through PUT /schedules/{id}');
     dom.window.close();
 });
 
