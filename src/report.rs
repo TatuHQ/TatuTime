@@ -1388,6 +1388,33 @@ mod project_profit_tests {
     }
 
     #[test]
+    fn an_entry_keeps_its_own_code_even_when_the_project_reference_dangles() {
+        // Entries always carry their code, so a corrupted store's dangling
+        // project reference must not hide the work: the row keeps the code and
+        // reads as the code itself, and it never rolls into Unassigned.
+        let cid = Uuid::new_v4();
+        let customers = [customer(cid, "EUR")];
+        let projects = [project(cid, "P1", "EUR", 6000)];
+        let entries = vec![entry(cid, "GONE", "2026-10-02", 100, true, None)];
+        let report = project_profit(
+            &[],
+            &[],
+            &entries,
+            ProfitContext {
+                customers: &customers,
+                projects: &projects,
+                users: &[],
+            },
+            from(),
+            to(),
+        );
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].project_code.as_deref(), Some("GONE"));
+        assert_eq!(report.rows[0].project, "GONE");
+        assert_eq!(report.rows[0].hours_hundredths, 100);
+    }
+
+    #[test]
     fn period_filtering_applies_to_entries_and_expenses_by_date() {
         let cid = Uuid::new_v4();
         let customers = [customer(cid, "EUR")];

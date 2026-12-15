@@ -463,7 +463,12 @@ function renderUnbilled(data, _range, values) {
 // `CUR amount` fragment per currency.
 
 /// Per-currency aggregation of the money report rows. `fields` names the
-/// numeric row fields to total (`revenue`, `cost`, `margin`, `hours`).
+/// numeric row fields to total; each one totals the API's `field_minor`
+/// columns (`revenue_minor`, `cost_minor`, `margin_minor`). Hours are NOT
+/// totalled here: the budgets report carries decimal `burn_hours` per row and
+/// sums those itself, and the project report carries `hours_hundredths` and
+/// reduces those itself — a shared helper that guessed the unit would sum the
+/// wrong column again.
 function perCurrencyTotals(rows, fields) {
   const totals = new Map();
   for (const row of rows) {
@@ -474,7 +479,7 @@ function perCurrencyTotals(rows, fields) {
       totals.set(row.currency, acc);
     }
     for (const field of fields) {
-      acc[field] += Number(row[field === 'hours' ? 'hours_hundredths' : `${field}_minor`] ?? 0);
+      acc[field] += Number(row[`${field}_minor`] ?? 0);
     }
   }
   return totals;
@@ -489,7 +494,6 @@ function currencyFragments(totals, field, format) {
 }
 
 const moneyFormat = (minor) => formatMoney(minor);
-const hoursFormat = (hundredths) => hours(hundredths / 100);
 
 /// Shared money-table skeleton: `columns` are `[label, numeric]` pairs,
 /// `rows` the API rows mapped to cell text in the same order, `foot` the
@@ -611,11 +615,21 @@ function renderBudgets(data) {
   $('report-table').querySelector('caption').textContent = 'Budget burn vs budget per project';
   const rows = data.rows || [];
   const pct = (value) => (value == null ? '\u2014' : `${Math.round(value)}%`);
-  const totals = perCurrencyTotals(rows, ['hours']);
+  // Burn totals come straight off the row fields: BudgetRow carries decimal
+  // `burn_hours` (not hundredths) and minor-unit amounts — there is no shared
+  // money-field shape here, so both totals aggregate per currency directly.
+  const burnHours = new Map();
   const burnAmounts = new Map();
   for (const row of rows) {
+    burnHours.set(row.currency, (burnHours.get(row.currency) || 0) + Number(row.burn_hours || 0));
     burnAmounts.set(row.currency, (burnAmounts.get(row.currency) || 0) + (row.burn_amount_minor || 0));
   }
+  const burnHoursFragments = [...burnHours.entries()]
+    .map(([currency, value]) => `${currency} ${hours(value)}`)
+    .join(' \u00b7 ');
+  const burnAmountFragments = [...burnAmounts.entries()]
+    .map(([currency, minor]) => `${currency} ${formatMoney(minor)}`)
+    .join(' \u00b7 ');
   $('report-total').textContent = [...burnAmounts.entries()]
     .map(([currency, minor]) => `${currency} ${formatMoney(minor)} burned`)
     .join(' \u00b7 ');
@@ -641,12 +655,10 @@ function renderBudgets(data) {
     rows.length === 0 ? null : [
       ['Total', false], ['', false], ['', true],
       ['\u2014', true],
-      [currencyFragments(totals, 'hours', hoursFormat), true],
+      [burnHoursFragments, true],
       ['\u2014', true],
       ['\u2014', true],
-      [[...burnAmounts.entries()]
-        .map(([currency, minor]) => `${currency} ${formatMoney(minor)}`)
-        .join(' \u00b7 '), true],
+      [burnAmountFragments, true],
       ['\u2014', true],
       ['', true],
     ],

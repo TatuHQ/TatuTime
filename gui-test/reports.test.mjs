@@ -398,12 +398,20 @@ test('#638: budgets owns no date range and renders lifetime burn', async () => {
   rp.api.get = async (path) => {
     requested.push(path);
     return {
-      rows: [{
-        customer: 'TatuTime', project: 'P1', currency: 'EUR',
-        budget_hours: 100, burn_hours: 120.5, hours_pct: 121,
-        budget_amount_minor: 600000, burn_amount_minor: 723000, amount_pct: 121,
-        over: true,
-      }],
+      rows: [
+        {
+          customer: 'TatuTime', project: 'P1', currency: 'EUR',
+          budget_hours: 100, burn_hours: 120.5, hours_pct: 121,
+          budget_amount_minor: 600000, burn_amount_minor: 723000, amount_pct: 121,
+          over: true,
+        },
+        {
+          customer: 'Globex', project: 'G1', currency: 'USD',
+          budget_hours: 20, burn_hours: 6.25, hours_pct: 31,
+          budget_amount_minor: 100000, burn_amount_minor: 31250, amount_pct: 31,
+          over: false,
+        },
+      ],
     };
   };
   rp.state.isAdmin = true;
@@ -417,15 +425,26 @@ test('#638: budgets owns no date range and renders lifetime burn', async () => {
   assert.equal(toField.hidden, true, 'To is hidden for a lifetime report');
   // ...and the form still runs without bounds.
   await rp.runReport();
-  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 1, {
-    message: 'the budget row to render',
+  await waitFor(() => document.querySelectorAll('#report-table tbody tr').length === 2, {
+    message: 'the budget rows to render',
   });
   assert.deepEqual(requested, ['/reports/budgets'], 'no bounds reach the budgets call');
   const cells = [...document.querySelector('#report-table tbody tr').cells]
     .map((cell) => cell.textContent);
   assert.deepEqual(cells, ['TatuTime', 'P1', 'EUR', '100.00', '120.50', '121%',
     '6000.00', '7230.00', '121%', 'Yes']);
-  assert.match(document.getElementById('report-total').textContent, /EUR 7230\.00 burned/);
+  assert.equal(document.getElementById('report-total').textContent,
+    'EUR 7230.00 burned \u00b7 USD 312.50 burned');
+
+  // The footer totals the burn straight off the rows: decimal `burn_hours`
+  // (not hundredths) per currency, and minor amounts — regression #638 review:
+  // a totals helper that guessed the wrong column rendered "EUR 0.00" forever.
+  const foot = [...document.querySelectorAll('#report-table tfoot td')]
+    .map((td) => td.textContent);
+  assert.equal(foot[3], 'EUR 120.50 \u00b7 USD 6.25',
+    'the burn-hours footer sums row.burn_hours per currency');
+  assert.equal(foot[6], 'EUR 7230.00 \u00b7 USD 312.50',
+    'the burn-amount footer keeps each currency separate');
 
   // Coming back to a ranged report restores the bounds.
   rp.selectReport('time-by-month');

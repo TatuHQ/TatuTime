@@ -1084,6 +1084,41 @@ async fn project_profitability_separates_currencies_and_skips_drafts() {
 }
 
 #[tokio::test]
+async fn project_profitability_range_cap_is_400_inclusive_days() {
+    // QA-08 reaches the project report too: the store's 400-inclusive-day cap
+    // surfaces as the documented 400 naming the cap, never a silent truncation.
+    let (app, _d) = app().await;
+
+    // 400 inclusive days: a difference of 399 is within the cap.
+    let (ok, body) = json_req(
+        &app,
+        "GET",
+        "/api/reports/projects?from=2025-01-01&to=2026-02-04",
+        None,
+    )
+    .await;
+    assert_eq!(ok, StatusCode::OK, "{body}");
+
+    // 401 inclusive days: one day more is refused with the cap in the message.
+    let (over, body) = json_req(
+        &app,
+        "GET",
+        "/api/reports/projects?from=2025-01-01&to=2026-02-05",
+        None,
+    )
+    .await;
+    assert_eq!(over, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("400"),
+        "the refusal must name the cap: {body}"
+    );
+}
+
+#[tokio::test]
 async fn invoice_report_gains_paid_and_balance_columns() {
     let (app, _d) = app().await;
     let (_issued, iid) = seed_issued_invoice(&app).await;
