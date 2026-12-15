@@ -1280,8 +1280,8 @@ body:has(> #admin-wizard[open])>.app {
    border: 1px solid var(--line);
    background: var(--surface);
    border-radius: var(--radius);
-   width: 2.5rem;
-   height: 2.5rem;
+   width: 2.75rem;
+   height: 2.75rem;
    padding: 0;
    font-size: 1rem;
    line-height: 1;
