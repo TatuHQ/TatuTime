@@ -439,7 +439,8 @@ async function resolveCustomer(customerId) {
 }
 
 /// Open the recipient dialog for `inv`. `opener` is the control focus returns
-/// to on close; the register passes its row button, the panel passes `#ip-send`.
+/// to on close; the detail panel passes `#ip-send`, and the post-issue flow
+/// passes none, so focus falls back to the active element.
 export async function openSendEmailDialog(inv, opener = null) {
   const dlg = $('send-email-dialog');
   if (!dlg || !inv) return;
