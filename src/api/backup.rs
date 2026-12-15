@@ -4,8 +4,10 @@
 //! (`--backup`); this surface is the scheduled/manual counterpart the GUI
 //! drives. A backup is a plain ZIP of everything below the data directory,
 //! with the files at the archive root so restoring is "extract into the data
-//! directory". Backups are **not** encrypted yet — they contain `secrets.bin`
-//! and `vault.key`, exactly as the data directory does.
+//! directory". Since #614 the first ZIP entry is a `manifest.json` (size +
+//! sha256 per file), so `--verify` can check an archive without extracting it.
+//! Backups are **not** encrypted yet — they contain `secrets.bin` and
+//! `vault.key`, exactly as the data directory does.
 
 use super::*;
 

@@ -6,6 +6,8 @@
 //!   tatu-time                 serve (default)
 //!   tatu-time --backup FILE   archive the data dir to FILE (tar.gz + manifest)
 //!   tatu-time --restore FILE  unpack a backup into the data dir (--force to overwrite)
+//!   tatu-time --verify FILE   check a backup archive (ZIP or tar.gz) against its
+//!                             sha256 manifest, without extracting (#614)
 //!   tatu-time --health        probe the local server's /healthz (container HEALTHCHECK)
 //!   tatu-time --version       print the version
 
@@ -48,6 +50,19 @@ fn run_cli(args: &[String]) -> Result<bool, String> {
             for n in notes {
                 println!("  note: {n}");
             }
+            Ok(true)
+        }
+        Some("--verify") => {
+            let Some(in_path) = args.get(2) else {
+                return Err("usage: tatu-time --verify <archive.zip|.tar.gz>".into());
+            };
+            // #614: check an archive against its sha256 manifest without
+            // extracting it. Works for the in-app ZIPs and the CLI tar.gz;
+            // archives written before #614 carry no manifest and fail here
+            // with a clear message.
+            let n = tatu_time::backup::verify(std::path::Path::new(in_path))
+                .map_err(|e| e.to_string())?;
+            println!("verified {n} file(s) in {in_path}");
             Ok(true)
         }
         Some("--health") => {

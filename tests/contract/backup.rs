@@ -175,3 +175,62 @@ async fn backup_is_admin_only() {
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
     }
 }
+
+/// #614: the in-app ZIP carries a sha256 `manifest.json` as its FIRST entry,
+/// the library verifier accepts it, and the operator CLI (`--verify`) checks
+/// it without serving — exiting non-zero on a corrupt archive.
+#[tokio::test]
+async fn backup_archive_carries_a_verifiable_manifest() {
+    let (client, dir) = app().await;
+    new_customer(&client, "Acme", "EUR", 6000).await;
+    let (status, created) = json_req(&client, "POST", "/api/admin/backup/run", None).await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let name = created["file_name"].as_str().expect("file name");
+    let path = dir.path().join("Backup").join(name);
+    assert!(path.is_file());
+
+    // The manifest is the first entry and describes the archive's files.
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut first = archive.by_index(0).unwrap();
+    assert_eq!(first.name().unwrap(), "manifest.json");
+    let mut bytes = Vec::new();
+    first.read_to_end(&mut bytes).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(manifest["app"], "tatu-time");
+    let files = manifest["files"].as_array().expect("files list");
+    assert!(
+        files.iter().any(|f| f["path"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("customers/"))),
+        "the manifest lists the archived files: {files:?}"
+    );
+
+    // The library verifier accepts the fresh archive.
+    let verified = tatu_time::backup::verify(&path).expect("archive verifies");
+    assert!(verified >= 1);
+
+    // The operator CLI checks it too, without starting a server.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tatu-time"))
+        .arg("--verify")
+        .arg(&path)
+        .output()
+        .expect("spawn tatu-time --verify");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("verified"), "{stdout}");
+
+    // A truncated archive fails the CLI with a non-zero exit.
+    let truncated = dir.path().join("Backup").join("truncated.zip");
+    let all = std::fs::read(&path).unwrap();
+    std::fs::write(&truncated, &all[..all.len() / 2]).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tatu-time"))
+        .arg("--verify")
+        .arg(&truncated)
+        .output()
+        .expect("spawn tatu-time --verify");
+    assert!(!out.status.success(), "truncated archive must fail");
+}
