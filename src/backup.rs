@@ -103,6 +103,30 @@ fn walk(root: &Path) -> Result<Vec<(String, PathBuf)>, BackupError> {
     Ok(out)
 }
 
+/// Drop a data-root `manifest.json` from a walk (#614 review): the backup
+/// format reserves that name for the archive's own first entry, so a data
+/// file of that exact name would collide (duplicate-name ZIP entries,
+/// ambiguous extraction). The only realistic source is an earlier backup
+/// extracted by hand — redundant metadata — so it is left out of the archive
+/// rather than archived under a colliding name, and the skip is logged loudly.
+/// Nested paths (`customers/manifest.json`) do not collide and stay.
+fn reserve_manifest_name(files: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
+    files
+        .into_iter()
+        .filter(|(rel, _)| {
+            if rel == "manifest.json" {
+                tracing::warn!(
+                    "data dir contains a root manifest.json; the name is reserved \
+                     for the backup manifest, so the file was left out of the archive"
+                );
+                false
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
 fn finalize_hex(h: &Sha256) -> String {
     h.clone()
         .finalize()
@@ -145,7 +169,9 @@ fn acquire_lock(root: &Path) -> Result<std::fs::File, BackupError> {
     Ok(f)
 }
 
-/// Create `out.tar.gz` from the data dir. Returns the manifest file count.
+/// Create `out.tar.gz` from the data dir. Returns the manifest file count. A
+/// data-root `manifest.json` is left out of the archive: the name is reserved
+/// for the manifest entry itself (#614 review).
 pub fn create(root: &Path, out: &Path) -> Result<usize, BackupError> {
     if !root.is_dir() {
         return Err(BackupError::Io(format!(
@@ -158,7 +184,7 @@ pub fn create(root: &Path, out: &Path) -> Result<usize, BackupError> {
     let _lock = acquire_lock(root)?;
     // Two streaming passes (hash, then copy): the archive is never held in
     // memory (review D5) — the lock guarantees nothing changes in between.
-    let files = walk(root)?;
+    let files = reserve_manifest_name(walk(root)?);
     let mut entries = Vec::new();
     for (rel, abs) in &files {
         let (size, digest) = hash_file(abs)?;
@@ -625,7 +651,9 @@ fn walk_for_zip(root: &Path, skip: &[PathBuf]) -> Result<Vec<(String, PathBuf)>,
 /// snapshot, so the archive is point-in-time consistent. Two passes run under
 /// that one lock (#614): every data file is hashed first, then the manifest
 /// and the bodies are written — the first ZIP entry is always `manifest.json`,
-/// so the archive carries its own sha256 proof and `--verify` can check it.
+/// so the archive carries its own sha256 proof and `--verify` can check it. A
+/// data-root `manifest.json` is left out of the archive: the name is reserved
+/// for that entry (#614 review).
 pub fn create_zip(root: &Path, out: &Path) -> Result<usize, BackupError> {
     if !root.is_dir() {
         return Err(BackupError::Io(format!(
@@ -646,7 +674,9 @@ pub fn create_zip(root: &Path, out: &Path) -> Result<usize, BackupError> {
     if parent.starts_with(root) && parent != root {
         skip.push(parent.to_path_buf());
     }
-    let files = walk_for_zip(root, &skip)?;
+    // The root `manifest.json` name is reserved for the archive's own first
+    // entry (#614 review): a data file of that name is left out, loudly.
+    let files = reserve_manifest_name(walk_for_zip(root, &skip)?);
 
     // Pass 1: hash every data file (streaming, like the tar path) so the
     // manifest always describes the bytes that go into the archive. The lock
@@ -812,12 +842,24 @@ fn stream_hash<R: Read>(reader: &mut R, h: &mut Sha256) -> Result<u64, std::io::
     }
 }
 
+/// Verification reads a closed archive: an I/O failure there means the file
+/// is truncated or damaged — corruption — so report it as such rather than as
+/// an environment error (#614 review).
+fn as_corrupt(error: BackupError) -> BackupError {
+    match error {
+        BackupError::Io(message) => {
+            BackupError::Corrupt(format!("archive could not be read: {message}"))
+        }
+        other => other,
+    }
+}
+
 /// Verify a `.tar.gz` CLI archive: the manifest must be the first entry, then
 /// every body is streamed and hashed against it. Nothing is written.
 pub fn verify_tar_gz(path: &Path) -> Result<u64, BackupError> {
     let src = std::fs::File::open(path)?;
     let mut gz = GzDecoder::new(src);
-    let manifest = match tar_read(&mut gz)? {
+    let manifest = match tar_read(&mut gz).map_err(as_corrupt)? {
         Some((name, bytes)) if sanitize(&name)? == "manifest.json" => {
             serde_json::from_slice::<Manifest>(&bytes)
                 .map_err(|e| BackupError::Corrupt(format!("manifest.json: {e}")))?
@@ -831,8 +873,15 @@ pub fn verify_tar_gz(path: &Path) -> Result<u64, BackupError> {
     };
     let mut expected = index_manifest(&manifest)?;
     let mut verified = 0u64;
-    while let Some((name, mut body)) = tar_read_stream(&mut gz)? {
+    while let Some((name, mut body)) = tar_read_stream(&mut gz).map_err(as_corrupt)? {
         let rel = sanitize(&name)?;
+        if rel == "manifest.json" {
+            // The name is reserved for the first entry (#614 review); a second
+            // body entry of the same name is a corrupt or repacked archive.
+            return Err(BackupError::Corrupt(
+                "duplicate manifest.json entry in archive".into(),
+            ));
+        }
         let entry = expected
             .remove(rel.as_str())
             .ok_or_else(|| BackupError::Corrupt(format!("{rel}: not in manifest")))?;
@@ -873,6 +922,14 @@ pub fn verify_zip(path: &Path) -> Result<u64, BackupError> {
             "archive carries no manifest.json (written before #614?)".into(),
         ));
     }
+    // Duplicate central-directory names would make entry iteration ambiguous
+    // (the reader counts unique names); refuse rather than verify a subset
+    // (#614 review).
+    if archive.has_duplicate_names() {
+        return Err(BackupError::Corrupt(
+            "duplicate file names in central directory".into(),
+        ));
+    }
     // Scoped: the entry reader borrows the archive (and runs Drop code), so
     // it must be gone before the body loop borrows the archive again.
     let manifest = {
@@ -908,6 +965,13 @@ pub fn verify_zip(path: &Path) -> Result<u64, BackupError> {
             .name()
             .map_err(|e| BackupError::Corrupt(format!("zip entry {index} name: {e}")))?;
         let rel = sanitize(&name)?;
+        if rel == "manifest.json" {
+            // The name is reserved for the first entry (#614 review); a second
+            // body entry of the same name is a corrupt or repacked archive.
+            return Err(BackupError::Corrupt(
+                "duplicate manifest.json entry in archive".into(),
+            ));
+        }
         let listed = expected
             .remove(rel.as_str())
             .ok_or_else(|| BackupError::Corrupt(format!("{rel}: not in manifest")))?;
@@ -1756,6 +1820,185 @@ mod tests {
         assert!(
             restored.join("manifest.json").is_file(),
             "the store leaves the unknown root file alone"
+        );
+    }
+
+    /// #614 review: a data file literally named `manifest.json` collides with
+    /// the archive's reserved first entry. Both creators leave it out (loudly
+    /// logged) instead of emitting a duplicate-name archive, the file stays on
+    /// disk untouched, and the archive still verifies.
+    #[test]
+    fn a_root_manifest_json_data_file_is_left_out_of_both_archives() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        std::fs::write(src.path().join("manifest.json"), b"operator file").unwrap();
+
+        let archive = hold.path().join("out.zip");
+        let n = create_zip(src.path(), &archive).unwrap();
+        assert_eq!(n, 4, "the reserved name is not a data file");
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+        let manifest_entries = (0..zip.len())
+            .filter(|index| {
+                let entry = zip.by_index(*index).unwrap();
+                &*entry.name().unwrap() == "manifest.json"
+            })
+            .count();
+        assert_eq!(
+            manifest_entries, 1,
+            "exactly one manifest.json: the archive's own"
+        );
+        assert_eq!(verify_zip(&archive).unwrap(), 4);
+
+        let tar = hold.path().join("out.tar.gz");
+        assert_eq!(create(src.path(), &tar).unwrap(), 4);
+        assert_eq!(verify_tar_gz(&tar).unwrap(), 4);
+
+        // The operator's file is untouched on disk.
+        assert_eq!(
+            std::fs::read(src.path().join("manifest.json")).unwrap(),
+            b"operator file"
+        );
+    }
+
+    /// #614 review: a tar archive carrying a SECOND body entry named
+    /// `manifest.json` (duplicate names, ambiguous extraction) is refused,
+    /// and a truncated tar reports `Corrupt`, not `Io`.
+    #[test]
+    fn verify_rejects_duplicate_tar_manifest_entries_and_truncation() {
+        let src = tempfile::tempdir().unwrap();
+        let hold = tempfile::tempdir().unwrap();
+        seed_data(src.path());
+        let archive = hold.path().join("backup.zip");
+        create_zip(src.path(), &archive).unwrap();
+
+        // tar: the manifest, then a body entry reusing the reserved name.
+        let manifest_bytes = {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(&archive).unwrap()).unwrap();
+            let mut first = zip.by_index(0).unwrap();
+            let mut bytes = Vec::new();
+            first.read_to_end(&mut bytes).unwrap();
+            bytes
+        };
+        let tar = hold.path().join("doubled.tar.gz");
+        let file = std::fs::File::create(&tar).unwrap();
+        let mut gz = GzEncoder::new(file, Compression::default());
+        tar_write(&mut gz, "manifest.json", &manifest_bytes).unwrap();
+        tar_write(&mut gz, "manifest.json", b"{}").unwrap();
+        tar_finish(&mut gz).unwrap();
+        gz.finish().unwrap();
+        assert!(matches!(verify_tar_gz(&tar), Err(BackupError::Corrupt(_))));
+
+        // A tar truncated inside the manifest: Corrupt, not Io (#614 review).
+        let clean = hold.path().join("clean.tar.gz");
+        create(src.path(), &clean).unwrap();
+        let bytes = std::fs::read(&clean).unwrap();
+        let truncated = hold.path().join("truncated.tar.gz");
+        std::fs::write(&truncated, &bytes[..200.min(bytes.len())]).unwrap();
+        assert!(matches!(
+            verify_tar_gz(&truncated),
+            Err(BackupError::Corrupt(_))
+        ));
+    }
+
+    /// #614 review: a hand-built ZIP with two entries named `manifest.json`
+    /// is refused. `ZipWriter` itself refuses to produce one (it keys entries
+    /// by name), so only a hand-built or repacked archive can carry a
+    /// duplicate — and `verify_zip` must not trust the first entry and carry
+    /// on. The manifest here is valid and the one data file verifies, so the
+    /// refusal can only come from the duplicate name itself.
+    #[test]
+    fn verify_rejects_a_handcrafted_duplicate_manifest_zip() {
+        /// CRC-32 (IEEE), the polynomial ZIP uses.
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in bytes {
+                crc ^= b as u32;
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xEDB8_8320_u32.wrapping_mul(crc & 1));
+                }
+            }
+            !crc
+        }
+        let users = b"[]".to_vec();
+        let manifest_body = format!(
+            "{{\"app\":\"tatu-time\",\"version\":\"0\",\"created_at\":\"0\",\
+             \"files\":[{{\"path\":\"users.json\",\"size\":{},\"sha256\":\"{}\"}}]}}",
+            users.len(),
+            hex_sha256(&users)
+        )
+        .into_bytes();
+        let entries: Vec<(&str, Vec<u8>)> = vec![
+            ("manifest.json", manifest_body),
+            ("users.json", users),
+            // The duplicate of the reserved name — the thing under test.
+            ("manifest.json", b"{}".to_vec()),
+        ];
+
+        // Stored (uncompressed) entries laid out by hand: local headers +
+        // bodies, then the central directory, then the EOCD.
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, body) in &entries {
+            let crc = crc32(body);
+            let offset = out.len() as u32;
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes()); // local header
+            out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            out.extend_from_slice(&0u16.to_le_bytes()); // flags
+            out.extend_from_slice(&0u16.to_le_bytes()); // stored
+            out.extend_from_slice(&0u16.to_le_bytes()); // mtime
+            out.extend_from_slice(&0x0021u16.to_le_bytes()); // mdate (1980-01-01)
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(body);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes()); // central header
+            central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            central.extend_from_slice(&0u16.to_le_bytes()); // flags
+            central.extend_from_slice(&0u16.to_le_bytes()); // method
+            central.extend_from_slice(&0u16.to_le_bytes()); // mtime
+            central.extend_from_slice(&0x0021u16.to_le_bytes()); // mdate
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+            central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+            central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+            central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes()); // EOCD
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+        let hold = tempfile::tempdir().unwrap();
+        let doubled = hold.path().join("handcrafted.zip");
+        std::fs::write(&doubled, &out).unwrap();
+        // Sanity: the archive really does open and parse as a ZIP — the
+        // reader sees the duplicate and counts unique names …
+        let zip = zip::ZipArchive::new(std::fs::File::open(&doubled).unwrap()).unwrap();
+        assert!(zip.has_duplicate_names());
+        assert_eq!(zip.len(), 2);
+        // … and verification refuses it because of the duplicate name.
+        let error = verify_zip(&doubled).expect_err("duplicate manifest.json entry");
+        assert!(
+            matches!(error, BackupError::Corrupt(ref message) if message.contains("duplicate")),
+            "unexpected error: {error}"
         );
     }
 

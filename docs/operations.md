@@ -53,7 +53,9 @@ is still a valid restore. Check an archive without extracting it with
 written to a `Backup` folder next to the data directory
 (`/Backup` in the image) and named
 `<datetime>_tatutime-backup_<company>.zip`, using the company name from
-Settings → Company. `TATU_BACKUP_DIR` overrides the location.
+Settings → Company. `TATU_BACKUP_DIR` overrides the location. A later backup
+leaves a restored root `manifest.json` out of the archive — the name is
+reserved for the manifest entry itself (#614).
 
 Because the archive contains `secrets.bin` and (unless you use an external key)
 `vault.key`, treat it exactly like the data directory: protect it, and keep a

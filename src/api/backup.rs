@@ -156,15 +156,25 @@ pub async fn run_backup(State(app): State<AppState>) -> ApiResult {
     let now = app.clock.now();
     let env = |key: &str| app.env_var(key);
     let destination = backup::configured_directory(app.store.root(), &env);
-    let created =
-        backup::run_in(&destination, app.store.root(), &org.name, now).map_err(|error| {
+    let root = app.store.root().to_path_buf();
+    // The archive hashes and copies the whole data dir while holding the
+    // store's exclusive write lock — which polls a cross-process lock file
+    // with sleeps (#254/#543 rule) — so none of it may run on a Tokio worker.
+    // `store_blocking` is the Store-method wrapper; this is the same offload
+    // through the generic `blocking` helper `record_audit` uses, because the
+    // work is a backup pass, not a `Store` method, and it answers with
+    // `BackupError`. The response contract is unchanged.
+    let created = blocking("backup run", move || {
+        backup::run_in(&destination, &root, &org.name, now).map_err(|error| {
             tracing::error!(error = %error, "manual backup failed");
             ApiError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "backup_failed",
                 "the backup could not be written; check the server log",
             )
-        })?;
+        })
+    })
+    .await?;
     record_audit(&app, "backup_created", &created.file_name).await;
     Ok(Json(serde_json::json!({
         "file_name": created.file_name,

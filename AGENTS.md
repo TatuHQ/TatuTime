@@ -202,7 +202,11 @@ repository-specific source for each decision.
 - **In-app backups:** Settings → Backup writes unencrypted ZIPs of the data
   directory (files at the archive root, so restore is extracting into the data
   dir) to a sibling `Backup/` folder (`/Backup` in the image;
-  `TATU_BACKUP_DIR` overrides). Names are
+  `TATU_BACKUP_DIR` overrides). Since #614 the first ZIP entry is a
+  `manifest.json` (size + sha256 per file), so `tatu-time --verify` checks an
+  archive without extracting it; the store never reads that root file back as
+  a document, and a data-root `manifest.json` is left out of the next archive
+  (the name is reserved for the manifest entry). Names are
   `<datetime>_tatutime-backup_<company>.zip`, timestamped and slugged in the
   server's local zone. `backup_enabled` / `backup_cadence` / `backup_time` are
   whitelisted `config.json` keys; a 60-second scheduler job reads them live.
