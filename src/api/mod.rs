@@ -817,7 +817,7 @@ pub use self::invoicing::{
     invoice_receipts_handler, invoice_report_handler, invoice_summary, invoice_template_get,
     invoice_template_preview, invoice_template_put, invoice_timeline, issue_invoice, list_invoices,
     list_item_types, mark_invoice_sent, money_for_email, org_get, org_put, pay_invoice,
-    preview_invoice, preview_invoice_pdf, revise_invoice, send_invoice_email,
+    preview_invoice, preview_invoice_pdf, receivables_report, revise_invoice, send_invoice_email,
     send_invoice_email_copy, sync_invoice, sync_status, update_invoice_draft, update_item_type,
     write_off_invoice,
 };

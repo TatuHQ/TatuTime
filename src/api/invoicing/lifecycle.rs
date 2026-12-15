@@ -479,6 +479,17 @@ pub async fn invoice_report_handler(
     Ok(Json(report).into_response())
 }
 
+/// `GET /api/reports/receivables` (#637): the receivables aging as of today —
+/// no range parameters, because an aging report always answers "what is
+/// outstanding right now". Admin tier like every other invoice aggregate.
+pub async fn receivables_report(State(app): State<AppState>) -> ApiResult {
+    let invoices = store_blocking("list_invoices", &app.store, move |s| s.list_invoices()).await?;
+    let customers =
+        store_blocking("list_customers", &app.store, move |s| s.list_customers()).await?;
+    let report = report::receivables(&invoices, &customers, app.clock.today());
+    Ok(Json(report).into_response())
+}
+
 pub async fn invoice_export_csv(State(app): State<AppState>) -> ApiResult {
     let invoices = store_blocking("list_invoices", &app.store, move |s| s.list_invoices()).await?;
     let customers =
