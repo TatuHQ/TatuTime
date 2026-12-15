@@ -633,7 +633,9 @@ button.danger {
 /* #633: the canonical button shape layer. Four reusable shape classes so a
    view states the shape it needs instead of adding another context-locked
    descendant rule:
-   - `.btn-block` — a full-width page action (the `#auth-submit` width).
+   - `.btn-block` — a full-width page action; applied to `#auth-submit`
+     (sign in / create admin), replacing its retired
+     `#auth-submit { width: 100% }` rule declaration-for-declaration.
    - `.btn-icon` — the compact 44px icon button; the former context-locked
      `.icon-action` renamed verbatim (same declarations, same 44px box).
    - `.btn-secondary` — the one cancel/close skin; reproduces the `secondary`
@@ -644,7 +646,10 @@ button.danger {
      out of that descendant rule. It is NOT the solid Vanilla
      `p-button--negative` fill — migrating that button would be a visual
      change, so it keeps its class until a design PR decides the destructive
-     taxonomy (#633 item 1). */
+     taxonomy (#633 item 1). The old `danger` class also matched
+     `button.link, button.danger { min-height: 2rem }`; these controls'
+     natural height (36px) exceeds 2rem, so that floor never bound and
+     `.btn-danger` does not restate it. */
 .btn-block {
    width: 100%;
 }
@@ -1129,18 +1134,23 @@ body:has(> #admin-wizard[open])>.app {
    margin: 0;
 }
 
-#auth-submit {
-   width: 100%;
-}
+/* #633: the old `#auth-submit { width: 100% }` rule is retired — the button
+   wears the canonical `.btn-block` class, which carries the same
+   declaration, so the full-width sign-in action is unchanged. */
 
 /* #145-alignment: the page-level "+" buttons share one size and sit at the
    right end of their header row (min-width fits the longest label).
    #633 item 5: `#mobile-primary` joins the rule — on the phone shell its
    width is already the full action bar (`.mobile-actions>button`), so the
-   11.5rem floor never binds and the rendered size is unchanged. The four
-   desktop create buttons still outside it (`#invoice-new`, `#manual-new`,
-   `#import-new`, `#category-new`) render narrower than 11.5rem today, so
-   adding them is a visible width change and ships with the #633 visual PR. */
+   11.5rem floor never binds and the rendered size is unchanged. The rule's
+   `display`/`align-items`/`justify-content` restate the values
+   `button[data-icon]` already gives every icon-bearing button (one centred
+   flex row), so joining cannot shift its icon/label alignment either, and
+   the `width: auto` the rule adds is dominated by the bar's `flex: 1 1
+   auto` — geometry measured identical before/after. The four desktop create
+   buttons still outside it (`#invoice-new`, `#manual-new`, `#import-new`,
+   `#category-new`) render narrower than 11.5rem today, so adding them is a
+   visible width change and ships with the #633 visual PR. */
 #day-add,
 #customer-new,
 #project-new,

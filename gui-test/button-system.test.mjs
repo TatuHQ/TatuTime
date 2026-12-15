@@ -7,9 +7,10 @@
 //   * the four classes exist with the exact declarations the skins they replace
 //     wore (`.btn-icon` is the renamed `.icon-action`, `.btn-secondary` the
 //     `secondary` dialog skin, `.btn-danger` the outlined destructive the
-//     invoice preview wore via `.ip-side-col button.danger`),
+//     invoice preview wore via `.ip-side-col button.danger`), and
+//     `.btn-block` is applied to `#auth-submit` (its ID width rule retired),
 //   * the retired names are gone (no `.icon-action` rule, no
-//     `.ip-side-col button.danger` descendant rule),
+//     `.ip-side-col button.danger` descendant rule, no `#auth-submit` rule),
 //   * the dialog Cancel/Close/Back buttons that wore `secondary` now wear
 //     `btn-secondary` (the neutral-`p-button` dismiss buttons are a separate
 //     visual decision and stay untouched),
@@ -66,9 +67,11 @@ test('the canonical shape layer exists with the skins it replaces (#633)', () =>
         'button.btn-danger keeps the outlined destructive skin');
     assert.match(css, /button\.btn-danger:hover\s*\{[^}]*background:\s*var\(--row-alt\);/,
         'button.btn-danger hover stays the row-alt fill');
-    // `.btn-block`: the full-width page action.
+    // `.btn-block`: the full-width page action, applied to the sign-in submit.
     assert.match(css, /(^|\n)\.btn-block\s*\{[^}]*width:\s*100%;/,
         '.btn-block is the full-width page action');
+    assert.ok(classOf('auth-submit').includes('btn-block'),
+        '.btn-block is applied: #auth-submit wears it');
 });
 
 test('the retired names are gone from the sheet and the modules (#633)', () => {
@@ -79,6 +82,8 @@ test('the retired names are gone from the sheet and the modules (#633)', () => {
         'no .icon-action rule may remain — it is .btn-icon now');
     assert.ok(!/\.ip-side-col button\.danger/.test(liveCss),
         'the .ip-side-col button.danger descendant rule is retired; .btn-danger carries the skin');
+    assert.ok(!/#auth-submit/.test(liveCss),
+        'the #auth-submit width rule is retired; .btn-block on the element carries it');
     assert.ok(!/icon-action/.test(domJs), 'dom.js decorates icon cells with .btn-icon, not .icon-action');
     assert.match(domJs, /classList\.add\('btn-icon', 'p-tooltip--top-center'\)/,
         'the icon-cell decorator adds the canonical .btn-icon class');
@@ -114,6 +119,13 @@ test('the create "+" sizing rule carries #mobile-primary and only the neutral-sa
         assert.ok(!block.includes(`#${id}`),
             `#${id} must stay out of the rule until the #633 visual PR (it renders narrower than 11.5rem)`);
     }
+    // The neutrality rationale for #mobile-primary joining: the rule's
+    // display/align-items/justify-content restate the values `button[data-icon]`
+    // already gives every icon-bearing button (one centred flex row), so the
+    // phone action bar's icon/label layout cannot shift. If that rule ever
+    // loses its centring, #mobile-primary's neutrality here needs re-measuring.
+    assert.match(css, /button\[data-icon\]\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/,
+        'button[data-icon] keeps the centred-flex-row values #mobile-primary relies on');
 });
 
 test('the decorator keeps the pre-rename class composition (#633)', () => {

@@ -82,8 +82,10 @@ export function decorateUbuntuButton(button) {
   // can no longer invent a glyph. Decoration is now a pure function of the two
   // explicit attributes.
   const positive = button.dataset.positive === '1';
-  // #633: the canonical shape classes carry their own skin, so like `link`
-  // and `danger` they keep the neutral `p-button` class off.
+  // #633: the canonical `.btn-danger` shape carries its own skin, so like
+  // `link` and `danger` it keeps the neutral `p-button` class off. The other
+  // shape classes keep the composition of the classes they replace:
+  // `btn-secondary` and `btn-icon` buttons still receive `p-button`.
   if (!button.classList.contains('link') && !button.classList.contains('danger')
       && !button.classList.contains('btn-danger')) {
     button.classList.add(positive ? 'p-button--positive' : 'p-button');
