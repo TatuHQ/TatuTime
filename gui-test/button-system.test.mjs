@@ -14,9 +14,9 @@
 //   * the dialog Cancel/Close/Back buttons that wore `secondary` now wear
 //     `btn-secondary` (the neutral-`p-button` dismiss buttons are a separate
 //     visual decision and stay untouched),
-//   * `#mobile-primary` joined the shared create-"+" min-width rule while the
-//     four desktop create buttons that render narrower than 11.5rem stay out
-//     of it until the #633 visual PR (adding them is a visible width change),
+//   * every create-"+" button (`#mobile-primary` and the four desktop create
+//     buttons `#invoice-new`/`#manual-new`/`#import-new`/`#category-new`) is
+//     in the shared 11.5rem min-width rule (#633 item 5),
 //   * the decorator keeps the same class composition it had before the rename:
 //     icon-action cells gain `btn-icon`, `btn-danger` keeps the neutral
 //     `p-button` class off, `btn-secondary` still receives it (as `secondary`
@@ -101,23 +101,19 @@ test('the dialog Cancel/Close/Back buttons wear the canonical secondary skin (#6
     }
 });
 
-test('the create "+" sizing rule carries #mobile-primary and only the neutral-safe ids (#633)', () => {
+test('the create "+" sizing rule carries every create button, including #mobile-primary (#633)', () => {
     // The shared min-width: 11.5rem rule. #mobile-primary joins it neutrally
-    // (the phone action bar already gives it full width). The four desktop
-    // create buttons that render narrower than 11.5rem (#invoice-new,
-    // #manual-new, #import-new, #category-new) stay out until the visual PR —
-    // adding them is a visible width change, measured on main.
+    // (the phone action bar already gives it full width). The four remaining
+    // desktop create buttons (#invoice-new, #manual-new, #import-new,
+    // #category-new) join it too (#633 item 5), so all create "+" buttons
+    // share the 11.5rem min-width.
     const start = css.indexOf('#day-add,');
     assert.notEqual(start, -1, 'the shared create "+" rule still exists');
     const end = css.indexOf('min-width: 11.5rem', start);
     assert.notEqual(end, -1, 'the shared create "+" rule still declares min-width: 11.5rem');
     const block = css.slice(start, end);
-    for (const id of ['day-add', 'customer-new', 'project-new', 'task-new', 'expense-new', 'user-new', 'mobile-primary']) {
+    for (const id of ['day-add', 'customer-new', 'project-new', 'task-new', 'expense-new', 'user-new', 'invoice-new', 'manual-new', 'import-new', 'category-new', 'mobile-primary']) {
         assert.ok(block.includes(`#${id}`), `#${id} is in the shared create "+" rule`);
-    }
-    for (const id of ['invoice-new', 'manual-new', 'import-new', 'category-new']) {
-        assert.ok(!block.includes(`#${id}`),
-            `#${id} must stay out of the rule until the #633 visual PR (it renders narrower than 11.5rem)`);
     }
     // The neutrality rationale for #mobile-primary joining: the rule's
     // display/align-items/justify-content restate the values `button[data-icon]`
