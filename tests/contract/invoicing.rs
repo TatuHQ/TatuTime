@@ -2189,6 +2189,142 @@ async fn invoice_pay_and_write_off_retain_the_status_change() {
     assert_eq!(stored_paid["status"], "paid");
 }
 
+/// #639: `POST /invoices/{id}/pay` records the *actual* payment date, so
+/// days-to-pay / DSO stay truthful when a payment is entered late. Omitted
+/// (or blank) keeps stamping `now`; a future or malformed date is a 422
+/// `validation_failed` on `received_at` and persists nothing.
+#[tokio::test]
+async fn invoice_pay_records_the_actual_payment_date() {
+    let (app, _d) = app().await;
+    let utc = jiff::tz::TimeZone::UTC;
+
+    // A supplied past date lands in the ledger's `received_at` and — because
+    // it settles the invoice — in `paid_at` too, at midnight UTC.
+    let (_issued, iid) = seed_issued_invoice(&app).await;
+    let (sp, paid) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{iid}/pay"),
+        Some(json!({"reference": "LATE-1", "received_at": "2026-01-15"})),
+    )
+    .await;
+    assert_eq!(sp, StatusCode::OK, "{paid}");
+    assert_eq!(paid["status"], "paid");
+    assert_eq!(paid["payments"][0]["received_at"], "2026-01-15T00:00:00Z");
+    assert_eq!(paid["paid_at"], "2026-01-15T00:00:00Z");
+
+    // Partly paid: the ledger keeps the actual date, `paid_at` stays nil.
+    let c = new_customer(&app, "LATEPART", "EUR", 6000).await;
+    let cid = c["id"].as_str().unwrap();
+    new_project(&app, cid, "P1", json!({"rate_minor": 6000})).await;
+    json_req(
+        &app,
+        "POST",
+        "/api/entries",
+        Some(entry_body(cid, "P1", json!(4), "2026-11-02")),
+    )
+    .await;
+    let (_, inv) = json_req(
+        &app,
+        "POST",
+        "/api/invoices",
+        Some(json!({"customer_id":cid,"from":"2026-11-01","to":"2026-11-07"})),
+    )
+    .await;
+    let pid = inv["id"].as_str().unwrap();
+    json_req(&app, "POST", &format!("/api/invoices/{pid}/issue"), None).await;
+    let (spp, partial) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{pid}/pay"),
+        Some(json!({"amount_minor": 10000, "received_at": "2026-11-20"})),
+    )
+    .await;
+    assert_eq!(spp, StatusCode::OK, "{partial}");
+    assert_eq!(partial["status"], "partly_paid");
+    assert_eq!(
+        partial["payments"][0]["received_at"],
+        "2026-11-20T00:00:00Z"
+    );
+    assert!(
+        partial["paid_at"].is_null(),
+        "a partial payment never stamps paid_at"
+    );
+
+    // A future date is a 422 on `received_at`, without persistence.
+    let (sf, fut) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{pid}/pay"),
+        Some(json!({"received_at": "2099-01-01"})),
+    )
+    .await;
+    assert_eq!(sf, StatusCode::UNPROCESSABLE_ENTITY, "{fut}");
+    assert_eq!(fut["error"]["code"], "validation_failed");
+    assert_eq!(fut["error"]["fields"][0]["field"], "received_at");
+    let (_, unchanged) = json_req(&app, "GET", &format!("/api/invoices/{pid}"), None).await;
+    assert_eq!(unchanged["status"], "partly_paid");
+    assert_eq!(unchanged["payments"].as_array().unwrap().len(), 1);
+    assert!(unchanged["paid_at"].is_null());
+
+    // A malformed date is the same 422 on the same field.
+    let (sm, malformed) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{pid}/pay"),
+        Some(json!({"received_at": "not-a-date"})),
+    )
+    .await;
+    assert_eq!(sm, StatusCode::UNPROCESSABLE_ENTITY, "{malformed}");
+    assert_eq!(malformed["error"]["code"], "validation_failed");
+    assert_eq!(malformed["error"]["fields"][0]["field"], "received_at");
+    let (_, still_open) = json_req(&app, "GET", &format!("/api/invoices/{pid}"), None).await;
+    assert_eq!(still_open["payments"].as_array().unwrap().len(), 1);
+
+    // A blank string behaves as omitted: the ledger stamps `now` (today in
+    // UTC), not the supplied past date.
+    let (sb, _blank) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{iid}/pay"),
+        Some(json!({"received_at": ""})),
+    )
+    .await;
+    assert_eq!(
+        sb,
+        StatusCode::CONFLICT,
+        "the first invoice is already paid"
+    );
+    let (sb2, blank2) = json_req(
+        &app,
+        "POST",
+        &format!("/api/invoices/{pid}/pay"),
+        Some(json!({"received_at": "   "})),
+    )
+    .await;
+    assert_eq!(sb2, StatusCode::OK, "{blank2}");
+    assert_eq!(blank2["status"], "paid");
+    let settled = &blank2["payments"][1]; // the blank-date payment, appended last
+    assert_eq!(
+        blank2["paid_at"], settled["received_at"],
+        "the settlement stamps the ledger date"
+    );
+    let stamped: jiff::Timestamp = settled["received_at"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .expect("the ledger stamps a parseable timestamp");
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(utc.clone())
+        .date()
+        .to_string();
+    assert_eq!(
+        stamped.to_zoned_datetime(utc.clone()).date().to_string(),
+        today,
+        "a blank date stamps today (UTC), the historical behaviour"
+    );
+}
+
 // ---------------------------------------- invoice PDF preview (Subtask C) --
 
 /// Whether the (uncompressed) PDF bytes carry the `(STAMP)` literal — the same

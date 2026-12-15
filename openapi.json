@@ -7691,6 +7691,14 @@
                     ],
                     "minimum": 1,
                     "description": "Minor units collected now; absent = remaining balance."
+                  },
+                  "received_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date",
+                    "description": "The actual date the payment was received (YYYY-MM-DD); absent or blank = today. A future or malformed date is a 422 on received_at, without persistence. (#639)"
                   }
                 },
                 "additionalProperties": false
@@ -7733,7 +7741,7 @@
             "$ref": "#/components/responses/PayloadTooLarge"
           }
         },
-        "description": "amount_minor absent = the full remaining balance (legacy behaviour). 0 is a 422, over-balance a 409 — both without persistence. Settling the last cent flips to paid; anything less parks at partly_paid with a ledger entry."
+        "description": "amount_minor absent = the full remaining balance (legacy behaviour). 0 is a 422, over-balance a 409 — both without persistence. received_at (#639) records the actual payment date (YYYY-MM-DD); absent or blank = today, a future or malformed date a 422 on received_at. Settling the last cent flips to paid; anything less parks at partly_paid with a ledger entry."
       }
     },
     "/api/invoices/{id}/sync": {
