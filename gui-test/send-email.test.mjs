@@ -1,6 +1,6 @@
-// Invoice email recipients (#139 follow-up): both delivery entry points open a
-// recipient dialog instead of sending immediately. These tests drive the real
-// index.html + app.js in jsdom and pin:
+// Invoice email recipients (#139 follow-up): the detail panel's `Send email`
+// control and the post-issue flow open a recipient dialog instead of sending
+// immediately. These tests drive the real index.html + app.js in jsdom and pin:
 //   * `#ip-send` opens the dialog and sends nothing;
 //   * the flagged billing contact is first and checked, other on-file
 //     addresses are listed unchecked;

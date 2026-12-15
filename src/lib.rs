@@ -196,6 +196,7 @@ pub const API_ROUTES: &[(&str, &str, Tier)] = &[
     ("POST", "/api/retainers/{id}/draw", Tier::Admin),
     ("GET", "/api/reports/profitability", Tier::Admin),
     ("GET", "/api/reports/budgets", Tier::Admin),
+    ("GET", "/api/reports/receivables", Tier::Admin),
     ("GET", "/api/invoices", Tier::Admin),
     ("POST", "/api/invoices", Tier::Admin),
     ("POST", "/api/invoices/manual", Tier::Admin),
@@ -285,6 +286,22 @@ pub const API_ROUTES: &[(&str, &str, Tier)] = &[
     ("GET", "/api/calendar/oauth/callback", Tier::Admin),
 ];
 
+/// Why the single-instance guard could not be taken. [`ServerLockError::Held`]
+/// means another tatu-time instance holds `.server.lock`; [`ServerLockError::Io`]
+/// means the lock file could not be opened or locked for some other reason
+/// (permissions, read-only filesystem). Callers that must tell the two apart —
+/// the backup restore refusal, #613 — use [`acquire_server_lock_typed`].
+#[derive(Debug, thiserror::Error)]
+pub enum ServerLockError {
+    #[error(
+        "another tatu-time instance is running against this data dir \
+         (stale .server.lock?) — refusing to start a second scheduler"
+    )]
+    Held,
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+}
+
 /// Single-instance guard (review B6): take an exclusive advisory lock on
 /// `<root>/.server.lock`. A second server against the same data dir would
 /// diverge on cached vault/revocation state and fire every scheduler job
@@ -292,20 +309,25 @@ pub const API_ROUTES: &[(&str, &str, Tier)] = &[
 /// dropping it releases the lock. Extracted verbatim from `main` so the guard
 /// is unit-testable (#262; no behaviour change).
 pub fn acquire_server_lock(root: &std::path::Path) -> Result<std::fs::File, String> {
+    acquire_server_lock_typed(root).map_err(|e| e.to_string())
+}
+
+/// The same guard as [`acquire_server_lock`] with the failure reason typed:
+/// contention (`Held`) is distinguished from any other I/O failure (`Io`).
+/// `try_lock_exclusive` reports contention as `WouldBlock`; any other error is
+/// a genuine I/O failure and must not be reported as "server running" (#613
+/// review — a read-only data dir used to look like a live server).
+pub fn acquire_server_lock_typed(root: &std::path::Path) -> Result<std::fs::File, ServerLockError> {
     use fs2::FileExt;
     let f = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(false)
-        .open(root.join(".server.lock"))
-        .map_err(|e| e.to_string())?;
+        .open(root.join(".server.lock"))?;
     match f.try_lock_exclusive() {
         Ok(()) => Ok(f),
-        Err(_) => Err(
-            "another tatu-time instance is running against this data dir \
-             (stale .server.lock?) — refusing to start a second scheduler"
-                .to_owned(),
-        ),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(ServerLockError::Held),
+        Err(e) => Err(ServerLockError::Io(e)),
     }
 }
 
@@ -334,6 +356,7 @@ const SPA_ROUTES: &[&str] = &[
     "/reports",
     "/reports/time-by-month",
     "/reports/unbilled",
+    "/reports/receivables",
     "/settings",
     "/settings/users",
     "/settings/import",

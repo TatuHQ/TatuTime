@@ -88,6 +88,17 @@ exits non-zero with a message on failure, so it works in a health check.
 Archives written before v0.2.76 carry no manifest — verification fails on them
 with a clear message; they remain extractable by hand, they just cannot be
 proven.
+A restore is all-or-nothing (#613): every file is verified into a staging folder
+beside the data directory first, then the old tree is renamed aside, the staging
+folder is renamed into its place, and the old tree is removed. A crash or error
+at any point leaves the previous data directory intact — the server never boots
+on a half-published mix. A crash between the two renames parks the old tree in
+a `.restoring.old` folder beside the data directory; the next restore puts it
+back before anything else, so a failed retry never destroys the pre-restore
+data. With `--force` the restored data directory is exactly
+the archive: files that are not in it do not survive. The restore refuses to run
+while the server is up — it takes the same `<data>/.server.lock` the server
+holds for its whole lifetime, so stop the server (or scale it down) first.
 
 ### With the Compose `cli` profile
 
@@ -99,7 +110,7 @@ The `tatutime-cli` service runs the same image against the same
 docker compose --profile cli run --rm tatutime-cli \
   --backup /backups/monday.tar.gz
 
-# restore (stop the server first)
+# restore (stop the server first — the CLI refuses while .server.lock is held)
 docker compose stop tatutime
 docker compose --profile cli run --rm tatutime-cli \
   --restore /backups/monday.tar.gz

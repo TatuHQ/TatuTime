@@ -214,7 +214,7 @@ check('Reports is a real section with its reports listed beneath it',
   && window.document.getElementById('tab-reports').closest('.nav-group')
     ?.querySelector('.nav-label')?.textContent.trim() === 'Reports'
   && [...window.document.querySelectorAll('#report-links .report-link')]
-    .map((b) => b.textContent).join(',') === 'Time by month,Unbilled time');
+    .map((b) => b.textContent).join(',') === 'Time by month,Unbilled time,Receivables');
 check('each report entry carries an icon',
   [...window.document.querySelectorAll('#report-links .report-link')]
     .every((link) => !!link.querySelector('i[class*="p-icon--"]')));
@@ -2119,6 +2119,12 @@ check('invoice rows offer no checkout/provider affordance', !rowBtns().some((t) 
   await waitFor(() => /Payment reference/.test(byId('dlg-message').textContent), { message: 'the reference prompt to open' });
   window.document.getElementById('dlg-input').value = 'wire-9001';
   window.document.getElementById('dlg-ok').dispatchEvent(new window.Event('click', { bubbles: true }));
+  // #639: the payment-date prompt follows, prefilled with today; accepting
+  // the default records today's date on the ledger.
+  await waitFor(() => /Payment date/.test(byId('dlg-message').textContent), { message: 'the payment date prompt to open' });
+  check('payment date prompt defaults to today (#639)',
+    /^\d{4}-\d{2}-\d{2}$/.test(window.document.getElementById('dlg-input').value));
+  window.document.getElementById('dlg-ok').dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => /Invoice marked paid/.test(byId('live-region').textContent), {
     message: 'the record-payment announce',
   });
@@ -2128,6 +2134,10 @@ check('invoice rows offer no checkout/provider affordance', !rowBtns().some((t) 
     'invoice now paid via the manual ledger entry',
     afterInv.status === 'paid' && afterInv.payments.some((p) => p.reference === 'wire-9001' && p.method === 'manual'),
   );
+  const guiToday = new Date().toISOString().slice(0, 10);
+  check('the ledger records the actual payment date (#639)',
+    afterInv.payments.some((p) => p.reference === 'wire-9001' && p.received_at.startsWith(guiToday)),
+    `payments=${JSON.stringify(afterInv.payments)}`);
   check('the GUI never renders a provider/checkout affordance',
     !/\bstripe\b|\bpaypal\b|pay now|\bcheckout\b/i.test(window.document.body.textContent));
 
@@ -2673,11 +2683,16 @@ if (recBtn && recBtn.hidden === false) {
   window.document.getElementById('dlg-ok').dispatchEvent(new window.Event('click', { bubbles: true }));
   await settle('the payment reference step to open');
   window.document.getElementById('dlg-ok').dispatchEvent(new window.Event('click', { bubbles: true })); // reference step: empty ok
+  // #639: the payment-date step follows, prefilled with today — accept it.
+  await waitFor(() => /Payment date/.test(byId('dlg-message').textContent), { message: 'the payment date prompt to open' });
+  window.document.getElementById('dlg-ok').dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => /still outstanding/i.test(byId('live-region').textContent), {
     message: 'the partial payment to announce the remaining balance',
   });
   const after = await (await fetch(`${BASE}/api/invoices/${inv114.id}`, { headers: { Cookie: SESSION_COOKIE } })).json();
   check('partial payment recorded as partly_paid with a ledger line', after.status === 'partly_paid' && after.payments.length === 1 && after.payments[0].amount_minor === 1000);
+  check('partial payment records the actual date (#639)',
+    after.payments[0].received_at.startsWith(new Date().toISOString().slice(0, 10)));
   check('record payment announces remaining balance', /still outstanding/i.test(window.document.getElementById('live-region').textContent));
   // Write off the rest.
   const woBtn = [...window.document.querySelectorAll('#ip-row-actions button')].find((b) => b.textContent === 'Write off');

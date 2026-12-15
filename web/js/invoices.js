@@ -180,8 +180,32 @@ export async function recordPayment(inv, balance) {
     return;
   }
   const reference = (await askPrompt('Payment reference (optional):')) || '';
+  // #639: the actual payment date, blank = today. The server stamps `now`
+  // when the field is absent, so only a real date rides in the payload —
+  // validated client-side first (YYYY-MM-DD, not in the future) so a typo
+  // never reaches the wire.
+  const today = new Date().toISOString().slice(0, 10);
+  const dateAnswer = await askPrompt('Payment date (YYYY-MM-DD, blank = today):', today);
+  if (dateAnswer === null) return; // dialog dismissed
+  const dateText = String(dateAnswer).trim();
+  let receivedAt = null;
+  if (dateText) {
+    const midnight = Date.parse(`${dateText}T00:00:00Z`);
+    const valid = /^\d{4}-\d{2}-\d{2}$/.test(dateText)
+      && !Number.isNaN(midnight)
+      // Round-trip: rejects overflow dates like 2026-02-30 that parse nowhere.
+      && new Date(midnight).toISOString().slice(0, 10) === dateText
+      && dateText <= today; // the server refuses future dates (UTC today)
+    if (!valid) {
+      announce('Enter a valid payment date as YYYY-MM-DD, not in the future.');
+      return;
+    }
+    receivedAt = dateText;
+  }
   try {
-    const paid = await api.post(`/invoices/${seg(inv.id)}/pay`, { reference, amount_minor: minor });
+    const body = { reference, amount_minor: minor };
+    if (receivedAt) body.received_at = receivedAt;
+    const paid = await api.post(`/invoices/${seg(inv.id)}/pay`, body);
     invalidateLockCache(); // full settlement releases the invoice's entry locks
     if (paid.status === 'paid') {
       announce('Invoice marked paid.');
@@ -262,7 +286,7 @@ export async function issueInvoice(inv) {
     announce('Invoice issued.');
     await refreshInvoices();
     // Issuing is the moment the customer needs the document: open the same
-    // recipient dialog the Email action uses, pre-filled from the customer's
+    // recipient dialog `Send email` uses, pre-filled from the customer's
     // on-file addresses. Sending stays an explicit choice; closing it leaves
     // the invoice issued.
     await openSendEmailDialog(issued && issued.id ? issued : { ...inv, status: 'issued' });
@@ -281,9 +305,9 @@ export function emailOutcome(res, base) {
 
 // ------------------------------------------- invoice email recipients ---
 //
-// #139 follow-up: choosing who receives an invoice. Both delivery entry points
-// -- the detail panel's `Send email` and the register's Email row action --
-// open this dialog instead of posting immediately, so the admin sees which
+// #139 follow-up: choosing who receives an invoice. Delivery opens this dialog
+// instead of posting immediately -- the detail panel's `Send email` (#628: the
+// single delivery control) and the post-issue flow -- so the admin sees which
 // addresses are on file, can tick more than one and can add one that is not.
 //
 // The SMTP probe is advisory: when the transport is not configured the server
@@ -439,7 +463,8 @@ async function resolveCustomer(customerId) {
 }
 
 /// Open the recipient dialog for `inv`. `opener` is the control focus returns
-/// to on close; the register passes its row button, the panel passes `#ip-send`.
+/// to on close; the detail panel passes `#ip-send`, and the post-issue flow
+/// passes none, so focus falls back to the active element.
 export async function openSendEmailDialog(inv, opener = null) {
   const dlg = $('send-email-dialog');
   if (!dlg || !inv) return;
@@ -582,11 +607,6 @@ export async function confirmSendEmail() {
   // #349: the delivery updates the panel's history and watermark; re-render
   // behind the dialog instead of closing it under the admin.
   refreshInvoices().catch(() => { });
-}
-
-/// The register's Email row action: choose recipients before sending.
-export function emailInvoice(inv, opener = null) {
-  return openSendEmailDialog(inv, opener);
 }
 
 // The accountant's address lives in Settings → Company (`OrgProfile`), so the
