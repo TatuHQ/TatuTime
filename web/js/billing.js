@@ -3,7 +3,7 @@
 
 
 import { api, fetchAll, seg, queryString } from './api.js';
-import { $, addDays, announce, askConfirm, askPrompt, clearFormError, el, formatMoney, isoDate, mondayOf, rowAction, showFormError, singleFlight, statusChip } from './dom.js';
+import { $, addDays, announce, askConfirm, askPrompt, clearFormError, el, formatMoney, iconActionsCell, isoDate, mondayOf, rowAction, showFormError, singleFlight, statusChip } from './dom.js';
 import { parseHundredths, refreshInvoices } from './invoices.js';
 import { pdfDeadline, renderPdfDocument } from './pdf.js';
 import { customerName, state } from './state.js';
@@ -408,60 +408,45 @@ export async function refreshCatalog() {
   tbody.textContent = '';
   for (const it of catalogItems) {
     const actions = [
-      el('button', {
-        type: 'button', cls: 'link', text: 'Edit', data: { icon: 'edit' },
-        on: {
-          click: () => {
-            $('item-id').value = it.id;
-            $('item-name').value = it.name;
-            $('item-desc').value = it.description || '';
-            $('item-price').value = (it.default_price_minor / 100).toFixed(2);
-            $('item-currency').value = it.currency;
-            $('item-save').textContent = 'Update item';
-            $('item-cancel').hidden = false;
-          },
-        },
-      }),
-      el('button', {
-        type: 'button', cls: 'link', text: it.active ? 'Archive' : 'Restore',
-        on: {
-          click: async () => {
-            try {
-              await api.put(`/admin/item-types/${seg(it.id)}`, {
-                name: it.name, kind: it.kind, description: it.description || '',
-                default_price_minor: it.default_price_minor, currency: it.currency,
-                active: !it.active,
-              });
-              announce(it.active ? 'Item archived.' : 'Item restored.');
-              await refreshCatalog();
-            } catch (err) {
-              announce(`Catalog change failed: ${err.message}`);
-            }
-          },
-        },
-      }),
-      el('button', {
-        type: 'button', cls: 'danger', text: 'Delete', data: { icon: 'delete' },
-        on: {
-          click: async () => {
-            if (!(await askConfirm(`Delete catalog item "${it.name}"? Existing invoice lines keep their snapshot.`))) return;
-            try {
-              await api.del(`/admin/item-types/${seg(it.id)}`);
-              announce('Item deleted.');
-              await refreshCatalog();
-            } catch (err) {
-              announce(`Delete failed: ${err.message}`);
-            }
-          },
-        },
-      }),
+      rowAction('link', 'Edit', () => {
+        $('item-id').value = it.id;
+        $('item-name').value = it.name;
+        $('item-desc').value = it.description || '';
+        $('item-price').value = (it.default_price_minor / 100).toFixed(2);
+        $('item-currency').value = it.currency;
+        $('item-save').textContent = 'Update item';
+        $('item-cancel').hidden = false;
+      }, undefined, 'edit'),
+      rowAction('link', it.active ? 'Archive' : 'Restore', async () => {
+        try {
+          await api.put(`/admin/item-types/${seg(it.id)}`, {
+            name: it.name, kind: it.kind, description: it.description || '',
+            default_price_minor: it.default_price_minor, currency: it.currency,
+            active: !it.active,
+          });
+          announce(it.active ? 'Item archived.' : 'Item restored.');
+          await refreshCatalog();
+        } catch (err) {
+          announce(`Catalog change failed: ${err.message}`);
+        }
+      }, undefined, it.active ? 'stop' : 'play'),
+      rowAction('danger', 'Delete', async () => {
+        if (!(await askConfirm(`Delete catalog item "${it.name}"? Existing invoice lines keep their snapshot.`))) return;
+        try {
+          await api.del(`/admin/item-types/${seg(it.id)}`);
+          announce('Item deleted.');
+          await refreshCatalog();
+        } catch (err) {
+          announce(`Delete failed: ${err.message}`);
+        }
+      }, undefined, 'delete'),
     ];
     tbody.appendChild(
       el('tr', {}, [
         el('th', { attrs: { scope: 'row' }, text: it.name }),
         el('td', { cls: 'num', attrs: { 'data-heading': 'Default price' }, text: `${it.currency} ${formatMoney(it.default_price_minor)}` }),
         el('td', { attrs: { 'data-heading': 'Status' } }, [statusChip(it.active ? 'active' : 'archived', it.active)]),
-        el('td', { cls: 'actions-col', attrs: { 'data-heading': 'Actions' } }, actions),
+        iconActionsCell(actions),
       ]),
     );
   }
@@ -523,25 +508,13 @@ export async function refreshRetainers() {
   tbody.textContent = '';
   for (const r of rows) {
     const actions = [
-      el('button', {
-        type: 'button', cls: 'link', text: 'History',
-        on: { click: () => retShow(r.id) }
-      }),
+      rowAction('link', 'History', () => retShow(r.id), undefined, 'history'),
     ];
     if (r.status === 'open') {
       actions.push(
-        el('button', {
-          type: 'button', cls: 'link', text: 'Add funds',
-          on: { click: () => retAdd(r) }
-        }),
-        el('button', {
-          type: 'button', cls: 'link', text: 'Draw funds',
-          on: { click: () => retDraw(r) }
-        }),
-        el('button', {
-          type: 'button', cls: 'danger', text: 'Close',
-          on: { click: () => retClose(r) }
-        }),
+        rowAction('link', 'Add funds', () => retAdd(r), undefined, 'plus'),
+        rowAction('link', 'Draw funds', () => retDraw(r), undefined, 'credit-card'),
+        rowAction('danger', 'Close', () => retClose(r), undefined, 'close'),
       );
     }
     tbody.appendChild(
@@ -550,7 +523,7 @@ export async function refreshRetainers() {
         el('td', { cls: 'num', attrs: { 'data-heading': 'Balance' }, text: `${r.currency} ${formatMoney(Math.max(r.balance_minor, 0))}` }),
         el('td', { attrs: { 'data-heading': 'Status' } }, [statusChip(r.status, r.status === 'open')]),
         el('td', { attrs: { 'data-heading': 'Last activity' }, text: r.last_activity ? String(r.last_activity).slice(0, 10) : '\u2014' }),
-        el('td', { cls: 'actions-col', attrs: { 'data-heading': 'Actions' } }, actions),
+        iconActionsCell(actions),
       ]),
     );
   }
@@ -675,7 +648,6 @@ export async function refreshSchedules() {
   }
   const tbody = $('rec-table').querySelector('tbody');
   tbody.textContent = '';
-  const action = rowAction; // #189: shared builder
   for (const scd of schedules) {
     const active = scd.active !== false;
     tbody.appendChild(
@@ -692,10 +664,11 @@ export async function refreshSchedules() {
         el('td', { attrs: { 'data-heading': 'Status' } }, [
           statusChip(active ? 'active' : 'paused', active),
         ]),
-        el('td', { cls: 'actions-col', attrs: { 'data-heading': 'Actions' } }, [
-          action('link', active ? 'Pause' : 'Resume', () => toggleSchedule(scd),
-            active ? 'Pause generation (drafts stop until resumed)' : 'Resume generation'),
-          action('danger', 'Delete', () => removeSchedule(scd), 'Delete the schedule'),
+        iconActionsCell([
+          rowAction('link', active ? 'Pause' : 'Resume', () => toggleSchedule(scd),
+            active ? 'Pause generation (drafts stop until resumed)' : 'Resume generation',
+            active ? 'stop' : 'play'),
+          rowAction('danger', 'Delete', () => removeSchedule(scd), 'Delete the schedule', 'delete'),
         ]),
       ]),
     );

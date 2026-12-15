@@ -1470,6 +1470,10 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   await settle('the catalog item form to save Site visit');
   const cat = (await (await fetch(BASE + '/api/admin/item-types', { headers: { Cookie: SESSION_COOKIE } })).json()).item_types;
   check('catalog item created via the form (#147)', cat.length === 1 && cat[0].name === 'Site visit' && cat[0].default_price_minor === 12000);
+  check('catalog row uses labelled icon actions (#633)',
+    window.document.querySelector('#item-table tbody tr td[data-icon-actions="1"] button.btn-icon[aria-label="Edit"]')
+    && window.document.querySelector('#item-table tbody tr td[data-icon-actions="1"] button.btn-icon[aria-label="Archive"]')
+    && window.document.querySelector('#item-table tbody tr td[data-icon-actions="1"] button.btn-icon[aria-label="Delete"]'));
   window.document.getElementById('settings-tab-invoice-template').dispatchEvent(new window.Event('click', { bubbles: true }));
   check('Invoice template tab shows template and field-label settings',
     window.document.getElementById('settings-tab-invoice-template').getAttribute('aria-selected') === 'true'
@@ -1691,9 +1695,14 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   const row = window.document.querySelector('#ret-table tbody tr');
   check('balance and status render from the ledger (#144)',
     row.textContent.includes('500.00') && /open/i.test(row.textContent));
+  check('retainer row uses labelled icon actions (#633)',
+    row.querySelector('td[data-icon-actions="1"] button.btn-icon[aria-label="History"]')
+    && row.querySelector('td[data-icon-actions="1"] button.btn-icon[aria-label="Add funds"]')
+    && row.querySelector('td[data-icon-actions="1"] button.btn-icon[aria-label="Draw funds"]')
+    && row.querySelector('td[data-icon-actions="1"] button.btn-icon[aria-label="Close"]'));
   // Draw without a reason must cancel cleanly (no ledger growth).
   row.querySelectorAll('button').forEach((b) => {
-    if (b.textContent === 'History') b.dispatchEvent(new window.Event('click', { bubbles: true }));
+    if (b.getAttribute('aria-label') === 'History') b.dispatchEvent(new window.Event('click', { bubbles: true }));
   });
   await waitFor(() => byId('ret-detail').hidden === false && /opening\s\+500\.00/.test(byId('ret-history').textContent), {
     message: 'the retainer history panel to show the opening entry',
@@ -1704,7 +1713,7 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   window.document.getElementById('ret-detail-close').dispatchEvent(new window.Event('click', { bubbles: true }));
   // Add funds via the dialog flow (amount step then confirm step of draw tested separately).
   row.querySelectorAll('button').forEach((b) => {
-    if (b.textContent === 'Add funds') b.dispatchEvent(new window.Event('click', { bubbles: true }));
+    if (b.getAttribute('aria-label') === 'Add funds') b.dispatchEvent(new window.Event('click', { bubbles: true }));
   });
   await waitFor(() => dialogOpen(byId('app-dialog')), { message: 'the add-funds prompt to open' });
   window.document.getElementById('dlg-input').value = '100.00';
@@ -1715,7 +1724,7 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   // Draw with a reason.
   const row2 = window.document.querySelector('#ret-table tbody tr');
   row2.querySelectorAll('button').forEach((b) => {
-    if (b.textContent === 'Draw funds') b.dispatchEvent(new window.Event('click', { bubbles: true }));
+    if (b.getAttribute('aria-label') === 'Draw funds') b.dispatchEvent(new window.Event('click', { bubbles: true }));
   });
   await waitFor(() => dialogOpen(byId('app-dialog')), { message: 'the draw-funds prompt to open' });
   window.document.getElementById('dlg-input').value = '25.00';
@@ -1729,7 +1738,7 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
     && /draw recorded/i.test(window.document.getElementById('live-region').textContent));
   // Over-draw is refused by the API and announced.
   row2.querySelectorAll('button').forEach((b) => {
-    if (b.textContent === 'Draw funds') b.dispatchEvent(new window.Event('click', { bubbles: true }));
+    if (b.getAttribute('aria-label') === 'Draw funds') b.dispatchEvent(new window.Event('click', { bubbles: true }));
   });
   await waitFor(() => dialogOpen(byId('app-dialog')), { message: 'the over-draw prompt to open' });
   window.document.getElementById('dlg-input').value = '999.00';
@@ -1761,17 +1770,20 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   window.document.getElementById('rec-mode').value = 'time';
   window.document.getElementById('rec-cadence').value = 'quarterly';
   window.document.getElementById('rec-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
-  await waitFor(() => [...window.document.querySelectorAll('#rec-table tbody button')].some((b) => b.textContent === 'Pause'), {
+  await waitFor(() => [...window.document.querySelectorAll('#rec-table tbody button')].some((b) => b.getAttribute('aria-label') === 'Pause'), {
     message: 'the created schedule to render with its Pause action',
   });
   const recs = (await (await fetch(BASE + '/api/schedules', { headers: { Cookie: SESSION_COOKIE } })).json()).schedules;
   check('schedule created via the form (#136)', recs.length === 1 && recs[0].cadence === 'quarterly' && recs[0].active === true);
-  const pauseBtn = [...window.document.querySelectorAll('#rec-table tbody button')].find((b) => b.textContent === 'Pause');
+  const pauseBtn = [...window.document.querySelectorAll('#rec-table tbody button')].find((b) => b.getAttribute('aria-label') === 'Pause');
   check('active schedule offers Pause (#136)', !!pauseBtn);
+  check('schedule row uses labelled icon actions (#633)',
+    window.document.querySelector('#rec-table tbody tr td[data-icon-actions="1"] button.btn-icon[aria-label="Pause"]')
+    && window.document.querySelector('#rec-table tbody tr td[data-icon-actions="1"] button.btn-icon[aria-label="Delete"]'));
   pauseBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => {
     const row = window.document.querySelector('#rec-table tbody tr');
-    return !!row && [...row.querySelectorAll('button')].some((b) => b.textContent === 'Resume');
+    return !!row && [...row.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Resume');
   }, { message: 'the paused schedule row to re-render and offer Resume' });
   check('pause persists and announces (#136)',
     (await (await fetch(BASE + '/api/schedules', { headers: { Cookie: SESSION_COOKIE } })).json()).schedules[0].active === false
@@ -1779,15 +1791,15 @@ check('PDF download names the file by invoice number', /filename="INV-\d+\.pdf"/
   const row = window.document.querySelector('#rec-table tbody tr');
   check('paused badge + Last billed cursor render (#136)',
     /paused/i.test(row.textContent) && /never/i.test(row.textContent));
-  const resumeBtn = [...row.querySelectorAll('button')].find((b) => b.textContent === 'Resume');
+  const resumeBtn = [...row.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Resume');
   resumeBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => {
     const row = window.document.querySelector('#rec-table tbody tr');
-    return !!row && [...row.querySelectorAll('button')].some((b) => b.textContent === 'Pause');
+    return !!row && [...row.querySelectorAll('button')].some((b) => b.getAttribute('aria-label') === 'Pause');
   }, { message: 'the resumed schedule row to re-render and offer Pause again' });
   check('resume works (#136)',
     (await (await fetch(BASE + '/api/schedules', { headers: { Cookie: SESSION_COOKIE } })).json()).schedules[0].active === true);
-  const delBtn = [...window.document.querySelectorAll('#rec-table tbody button')].find((b) => b.textContent === 'Delete');
+  const delBtn = [...window.document.querySelectorAll('#rec-table tbody button')].find((b) => b.getAttribute('aria-label') === 'Delete');
   delBtn.dispatchEvent(new window.Event('click', { bubbles: true }));
   await waitFor(() => dialogOpen(byId('app-dialog')), { message: 'the delete-schedule confirm dialog to open' });
   window.document.getElementById('dlg-ok').dispatchEvent(new window.Event('click', { bubbles: true }));

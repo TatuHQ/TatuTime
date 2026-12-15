@@ -351,8 +351,8 @@ test('the JS builders emit the official fields and explicit button icons (#232 p
     f.api.get = async () => ({ item_types: [{ id: 'i1', name: 'Consulting', kind: 'service', description: '', default_price_minor: 12500, currency: 'EUR', active: true }] });
     await f.refreshCatalog();
     const actions = [...document.querySelectorAll('#item-table tbody button')];
-    assert.deepEqual(actions.map((b) => b.dataset.icon), ['edit', undefined, 'delete'],
-        'the Edit/Delete row actions state their icon; Archive/Restore has none');
+    assert.deepEqual(actions.map((b) => b.dataset.icon), ['edit', 'stop', 'delete'],
+        'the catalog row actions state their icon; an active item archives with stop');
     dom.window.close();
 });
 
